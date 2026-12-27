@@ -3,14 +3,12 @@ import 'package:wiimote_dsu/devices/accel_telemetry.dart';
 
 class AccelGraphWidget extends StatelessWidget {
   final AccelTelemetry telemetry;
-  final VoidCallback? onTestShake;
   final VoidCallback? onClose;
   final bool compact;
 
   const AccelGraphWidget({
     super.key,
     required this.telemetry,
-    this.onTestShake,
     this.onClose,
     this.compact = false,
   });
@@ -24,11 +22,10 @@ class AccelGraphWidget extends StatelessWidget {
         final bgColor = isDark
             ? const Color(0xD81C1C1E)
             : const Color(0xE8F7F7F9);
-        final borderColor = telemetry.isVirtualShakeActive
+        final peakHighlight = telemetry.peakG >= 2.5;
+        final borderColor = peakHighlight
             ? const Color(0xFFF5A623)
             : (isDark ? Colors.white24 : Colors.black12);
-        final peakHighlight =
-            telemetry.peakG >= 2.5 || telemetry.isVirtualShakeActive;
 
         if (compact) {
           return Container(
@@ -153,19 +150,6 @@ class AccelGraphWidget extends StatelessWidget {
                       ),
                     ],
                   ),
-                  if (onTestShake != null)
-                    FilledButton.tonalIcon(
-                      onPressed: onTestShake,
-                      icon: const Icon(Icons.vibration, size: 16),
-                      label: const Text('Test Shake (±3g)'),
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                      ),
-                    ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -320,7 +304,14 @@ class _AccelGraphPainter extends CustomPainter {
           ),
           textDirection: TextDirection.ltr,
         )..layout();
-        tp.paint(canvas, Offset(2, (_gToY(g, size.height) - tp.height - 1).clamp(0, size.height - tp.height)));
+        tp.paint(
+          canvas,
+          Offset(
+            2,
+            (_gToY(g, size.height) - tp.height - 1)
+                .clamp(0, size.height - tp.height),
+          ),
+        );
       }
     }
 

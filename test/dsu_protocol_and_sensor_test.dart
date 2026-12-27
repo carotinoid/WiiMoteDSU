@@ -1,14 +1,15 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crclib/catalog.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:wiimote_dsu/devices/device.dart';
 import 'package:wiimote_dsu/devices/sensor_mapper.dart';
 import 'package:wiimote_dsu/server/dsu_device_state.dart';
 import 'package:wiimote_dsu/server/dsu_server.dart';
 import 'package:wiimote_dsu/server/events/acc_event.dart';
 import 'package:wiimote_dsu/server/events/gyro_event.dart';
+import 'package:wiimote_dsu/server/message.dart';
 
 void main() {
   test('SensorMapper.mps2ToG converts 1g accurately', () {
@@ -139,37 +140,49 @@ void main() {
     expect(ByteData.sublistView(p4).getUint64(68, Endian.little), 1005001);
   });
 
-  test('Device.computeVirtualShakeOffset generates +/-3g spikes and ends at zero', () {
-    final s1 = Device.computeVirtualShakeOffset(
-      elapsedMs: 10,
-      durationMs: 150,
-      peakG: 3.2,
+  test('DSUServer parses TYPE_DATA flags at byte 20 (including MAC-based registration) and recovers across pause/resume', () async {
+    final reportedClients = <List<String>>[];
+    final server = DSUServer(
+      portNum: 0, // ephemeral port for isolated test
+      onClientsChanged: (clients) => reportedClients.add(clients),
     );
-    expect(s1.x, greaterThanOrEqualTo(3.0));
-    expect(s1.z, greaterThanOrEqualTo(3.0));
+    addTearDown(server.close);
 
-    final s2 = Device.computeVirtualShakeOffset(
-      elapsedMs: 65,
-      durationMs: 150,
-      peakG: 3.2,
+    final state = DsuDeviceState(
+      deviceName: 'WiiMoteDSU',
+      mac: const [0xFA, 0xCE, 0xB0, 0x0C, 0x00, 0x11],
+      model: 0x01,
+      slot: 0,
     );
-    expect(s2.x, lessThanOrEqualTo(-3.0));
-    expect(s2.z, lessThanOrEqualTo(-3.0));
+    server.registerDevice(state);
 
-    final s3 = Device.computeVirtualShakeOffset(
-      elapsedMs: 120,
-      durationMs: 150,
-      peakG: 3.2,
-    );
-    expect(s3.x, greaterThan(0.0));
+    await server.init();
+    expect(server.isSocketBound, isTrue);
 
-    final done = Device.computeVirtualShakeOffset(
-      elapsedMs: 150,
-      durationMs: 150,
-      peakG: 3.2,
+    // Build a valid Cemuhook 0x100002 registration packet with flags=2 (MAC)
+    // and non-zero MAC bytes at offsets 22..27 (meaning bytes 24..25 are 0xB0, 0x0C).
+    final macRegPacket = Message().make(
+      Message.TYPE_DATA,
+      Uint8List.fromList([
+        0x02, // flags = MAC
+        0x00, // slot = 0
+        0xFA, 0xCE, 0xB0, 0x0C, 0x00, 0x11, // MAC
+      ]),
     );
-    expect(done.x, 0.0);
-    expect(done.y, 0.0);
-    expect(done.z, 0.0);
+    server.incomingDataRequest(macRegPacket, InternetAddress.loopbackIPv4, 55123);
+    expect(server.connectedClientKeys, ['127.0.0.1:55123']);
+
+    // Simulate pressing Home (pause): socket closes, clients clear, buttons release.
+    state.setState('1', 0xFF);
+    server.pause();
+    expect(server.isSocketBound, isFalse);
+    expect(server.connectedClientKeys, isEmpty);
+    expect(state.getReport()['button_triangle'], 0x00);
+
+    // Simulate returning to app (resume): fresh socket binds and accepts reconnection.
+    await server.resume();
+    expect(server.isSocketBound, isTrue);
+    server.incomingDataRequest(macRegPacket, InternetAddress.loopbackIPv4, 55124);
+    expect(server.connectedClientKeys, ['127.0.0.1:55124']);
   });
 }

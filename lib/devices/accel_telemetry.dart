@@ -25,7 +25,6 @@ class AccelTelemetry extends ChangeNotifier {
   double _latestY = -1.0;
   double _latestZ = 0.0;
   double _peakG = 1.0;
-  bool _isVirtualShakeActive = false;
 
   UnmodifiableListView<AccelSample> get samples =>
       UnmodifiableListView<AccelSample>(_samples);
@@ -34,13 +33,11 @@ class AccelTelemetry extends ChangeNotifier {
   double get latestY => _latestY;
   double get latestZ => _latestZ;
   double get peakG => _peakG;
-  bool get isVirtualShakeActive => _isVirtualShakeActive;
 
   void recordSample(
     double x,
     double y,
     double z, {
-    bool virtualShake = false,
     int? nowMs,
   }) {
     final ts = nowMs ?? DateTime.now().millisecondsSinceEpoch;
@@ -62,10 +59,7 @@ class AccelTelemetry extends ChangeNotifier {
     }
     _peakG = peak;
 
-    final shakeStateChanged = _isVirtualShakeActive != virtualShake;
-    _isVirtualShakeActive = virtualShake;
-
-    if (shakeStateChanged || (ts - _lastNotifyMs) >= notifyThrottleMs) {
+    if ((ts - _lastNotifyMs) >= notifyThrottleMs) {
       _lastNotifyMs = ts;
       notifyListeners();
     }

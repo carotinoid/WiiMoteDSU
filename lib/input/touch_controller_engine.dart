@@ -34,7 +34,6 @@ enum TouchHapticCue {
   releaseTwoKeepOne,
   releaseOneKeepTwo,
   pressTwo,
-  pressShake,
   pressOther,
   dpadChange,
 }
@@ -43,7 +42,6 @@ class TouchEngineResult {
   final Set<String> pressedButtons;
   final Set<String> pressedDpadKeys;
   final Set<String> visualDpadDirections;
-  final bool shakeTriggered;
   final List<TouchHapticCue> hapticCues;
   final Map<String, int> dsuStateDiff;
 
@@ -51,7 +49,6 @@ class TouchEngineResult {
     required this.pressedButtons,
     required this.pressedDpadKeys,
     required this.visualDpadDirections,
-    required this.shakeTriggered,
     required this.hapticCues,
     required this.dsuStateDiff,
   });
@@ -60,7 +57,6 @@ class TouchEngineResult {
     pressedButtons: {},
     pressedDpadKeys: {},
     visualDpadDirections: {},
-    shakeTriggered: false,
     hapticCues: [],
     dsuStateDiff: {},
   );
@@ -215,7 +211,6 @@ class TouchControllerEngine {
         pressedButtons: Set<String>.from(_prevButtons),
         pressedDpadKeys: Set<String>.from(_prevDpadKeys),
         visualDpadDirections: Set<String>.from(_prevVisualDpadDirs),
-        shakeTriggered: false,
         hapticCues: const [],
         dsuStateDiff: const {},
       );
@@ -457,9 +452,6 @@ class TouchControllerEngine {
       }
     }
 
-    final shakeTriggered =
-        nextButtons.contains('SHAKE') && !_prevButtons.contains('SHAKE');
-
     // Compute differentiated haptic cues.
     final cues = <TouchHapticCue>[];
     final prevHas1 = _prevButtons.contains('1');
@@ -479,12 +471,8 @@ class TouchControllerEngine {
       cues.add(TouchHapticCue.pressTwo);
     }
 
-    if (shakeTriggered) {
-      cues.add(TouchHapticCue.pressShake);
-    }
-
     final newlyPressedOther = nextButtons.any(
-      (id) => id != '1' && id != '2' && id != 'SHAKE' && !_prevButtons.contains(id),
+      (id) => id != '1' && id != '2' && !_prevButtons.contains(id),
     );
     if (newlyPressedOther) {
       cues.add(TouchHapticCue.pressOther);
@@ -502,7 +490,6 @@ class TouchControllerEngine {
       pressedButtons: Set<String>.unmodifiable(nextButtons),
       pressedDpadKeys: Set<String>.unmodifiable(nextDpadKeys),
       visualDpadDirections: Set<String>.unmodifiable(nextVisualDirs),
-      shakeTriggered: shakeTriggered,
       hapticCues: List<TouchHapticCue>.unmodifiable(cues),
       dsuStateDiff: Map<String, int>.unmodifiable(diff),
     );

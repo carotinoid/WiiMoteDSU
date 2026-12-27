@@ -77,4 +77,38 @@ void main() {
     expect(reloaded.presets.any((p) => p.id == imported.id), isFalse);
     expect(reloaded.activePreset, isNotNull);
   });
+
+  test('Legacy stored presets strip SHAKE button and migrate sideways presets to rotateDpadForSideways=true', () async {
+    final legacyNsmbw = ControllerLayoutPreset.builtInPresets()
+        .first
+        .copyWith(rotateDpadForSideways: false)
+        .toJson();
+    (legacyNsmbw['elements'] as List).add({
+      'id': 'SHAKE',
+      'label': 'SHAKE',
+      'shape': 'circle',
+      'x': 0.72,
+      'y': 0.34,
+      'radius': 30,
+      'opacity': 0.85,
+      'visible': true,
+    });
+
+    SharedPreferences.setMockInitialValues({
+      'custom_layout_presets_v1': jsonEncode([legacyNsmbw]),
+      'active_layout_preset_id_v1': ControllerLayoutPreset.nsmbwId,
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final store = LayoutPresetsStore.load(prefs);
+
+    expect(store.activePreset.rotateDpadForSideways, isTrue);
+    expect(store.activePreset.elementById('SHAKE'), isNull);
+
+    // User can still explicitly turn it off afterward and it persists.
+    store.updateActivePreset(
+      store.activePreset.copyWith(rotateDpadForSideways: false),
+    );
+    final reloaded = LayoutPresetsStore.load(prefs);
+    expect(reloaded.activePreset.rotateDpadForSideways, isFalse);
+  });
 }

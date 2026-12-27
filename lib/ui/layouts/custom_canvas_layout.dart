@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:wiimote_dsu/devices/accel_telemetry.dart';
-import 'package:wiimote_dsu/devices/device.dart';
 import 'package:wiimote_dsu/input/touch_controller_engine.dart';
 import 'package:wiimote_dsu/models/custom_layout.dart';
 import 'package:wiimote_dsu/models/device_settings.dart';
@@ -104,8 +103,6 @@ class _CustomCanvasLayoutState extends State<CustomCanvasLayout> {
           HapticFeedback.selectionClick();
         case TouchHapticCue.pressTwo:
           HapticFeedback.mediumImpact();
-        case TouchHapticCue.pressShake:
-          HapticFeedback.heavyImpact();
         case TouchHapticCue.pressOther:
           HapticFeedback.lightImpact();
         case TouchHapticCue.dpadChange:
@@ -120,9 +117,6 @@ class _CustomCanvasLayoutState extends State<CustomCanvasLayout> {
   ) {
     if (result.dsuStateDiff.isNotEmpty) {
       _dispatchDiff(result.dsuStateDiff);
-    }
-    if (result.shakeTriggered) {
-      context.read<Device>().triggerVirtualShake();
     }
     _triggerHaptics(result.hapticCues, preset.oneTwoTuning.hapticsEnabled);
     if (mounted) {
@@ -429,28 +423,22 @@ class _CustomCanvasLayoutState extends State<CustomCanvasLayout> {
               onPointerMove: (e) => _handlePointerMove(e, preset, store),
               onPointerUp: (e) => _handlePointerUp(e, preset),
               onPointerCancel: (e) => _handlePointerCancel(e, preset),
-              child: ListenableBuilder(
-                listenable: telemetry,
-                builder: (context, _) {
-                  return CustomPaint(
-                    size: size,
-                    painter: _ControllerCanvasPainter(
-                      preset: preset,
-                      wiiTheme: wiiTheme,
-                      accentColor: accent,
-                      isDark: isDark,
-                      pressedButtons: engine.pressedButtons,
-                      visualDpadDirs: engine.visualDpadDirections,
-                      pointerSnapshots: engine.pointerSnapshots,
-                      showBridgeZone: showBridge,
-                      isBridgeActive: engine.isBridgeCurrentlyActive,
-                      showTouchDebug: showDebug,
-                      isEditMode: _isEditMode,
-                      selectedElementId: _isEditMode ? _selectedElementId : null,
-                      isVirtualShakeActive: telemetry.isVirtualShakeActive,
-                    ),
-                  );
-                },
+              child: CustomPaint(
+                size: size,
+                painter: _ControllerCanvasPainter(
+                  preset: preset,
+                  wiiTheme: wiiTheme,
+                  accentColor: accent,
+                  isDark: isDark,
+                  pressedButtons: engine.pressedButtons,
+                  visualDpadDirs: engine.visualDpadDirections,
+                  pointerSnapshots: engine.pointerSnapshots,
+                  showBridgeZone: showBridge,
+                  isBridgeActive: engine.isBridgeCurrentlyActive,
+                  showTouchDebug: showDebug,
+                  isEditMode: _isEditMode,
+                  selectedElementId: _isEditMode ? _selectedElementId : null,
+                ),
               ),
             ),
 
@@ -1145,7 +1133,7 @@ class _CustomCanvasLayoutState extends State<CustomCanvasLayout> {
           dense: true,
           contentPadding: EdgeInsets.zero,
           title: const Text(
-            'Sideways 미사용 시 D-Pad 90° 회전',
+            '가로 D-Pad 90° 회전 (Dolphin Sideways 미사용)',
             style: TextStyle(fontSize: 11.5),
           ),
           value: preset.rotateDpadForSideways,
@@ -1247,7 +1235,6 @@ class _ControllerCanvasPainter extends CustomPainter {
   final bool showTouchDebug;
   final bool isEditMode;
   final String? selectedElementId;
-  final bool isVirtualShakeActive;
 
   _ControllerCanvasPainter({
     required this.preset,
@@ -1262,7 +1249,6 @@ class _ControllerCanvasPainter extends CustomPainter {
     required this.showTouchDebug,
     required this.isEditMode,
     required this.selectedElementId,
-    required this.isVirtualShakeActive,
   });
 
   @override
@@ -1465,20 +1451,7 @@ class _ControllerCanvasPainter extends CustomPainter {
     final center = elem.centerOn(size);
     final r = elem.radius;
     final alpha = elem.opacity;
-    final isShake = elem.id == 'SHAKE';
-    final pressed = pressedButtons.contains(elem.id) ||
-        (isShake && isVirtualShakeActive);
-
-    if (isShake && isVirtualShakeActive) {
-      canvas.drawCircle(
-        center,
-        r + 9,
-        Paint()
-          ..color = const Color(0xFFF5A623).withValues(alpha: 0.45)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 3.0,
-      );
-    }
+    final pressed = pressedButtons.contains(elem.id);
 
     if (isSelected) {
       canvas.drawCircle(
@@ -1491,14 +1464,10 @@ class _ControllerCanvasPainter extends CustomPainter {
       );
     }
 
-    final baseFill = pressed
-        ? (isShake ? const Color(0xFFF5A623) : accentColor)
-        : wiiTheme.buttonColor;
+    final baseFill = pressed ? accentColor : wiiTheme.buttonColor;
     final borderColor = pressed
-        ? (isShake ? const Color(0xFFFFD580) : accentColor)
-        : (isShake
-            ? const Color(0xFFF5A623).withValues(alpha: 0.7)
-            : (isDark ? Colors.white30 : Colors.black26));
+        ? accentColor
+        : (isDark ? Colors.white30 : Colors.black26);
 
     canvas.drawCircle(
       center,
@@ -1521,37 +1490,7 @@ class _ControllerCanvasPainter extends CustomPainter {
         ? (isDark ? Colors.white : Colors.black87)
         : wiiTheme.buttonForeground;
 
-    if (isShake) {
-      final icon = Icons.vibration;
-      final iconTp = TextPainter(
-        text: TextSpan(
-          text: String.fromCharCode(icon.codePoint),
-          style: TextStyle(
-            fontSize: r * 0.65,
-            fontFamily: icon.fontFamily,
-            package: icon.fontPackage,
-            color: fg.withValues(alpha: alpha),
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      iconTp.paint(
-        canvas,
-        center - Offset(iconTp.width / 2, iconTp.height / 2 + r * 0.16),
-      );
-      final labelTp = TextPainter(
-        text: TextSpan(
-          text: 'SHAKE',
-          style: TextStyle(
-            fontSize: math.max(8, r * 0.25),
-            fontWeight: FontWeight.bold,
-            color: fg.withValues(alpha: alpha),
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      labelTp.paint(canvas, center + Offset(-labelTp.width / 2, r * 0.26));
-    } else if (elem.id == 'HOME') {
+    if (elem.id == 'HOME') {
       final icon = Icons.home;
       final iconTp = TextPainter(
         text: TextSpan(

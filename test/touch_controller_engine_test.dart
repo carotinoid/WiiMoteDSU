@@ -218,57 +218,60 @@ void main() {
     expect(canceled.dsuStateDiff, {'1': 0x00, '2': 0x00});
   });
 
-  test('Multi-touch handles D-Pad + 1+2 combo + rising-edge SHAKE concurrently', () {
+  test('Multi-touch handles sideways D-Pad + 1+2 combo + A button concurrently', () {
     final preset = makePreset();
+    expect(preset.rotateDpadForSideways, isTrue);
+    expect(preset.elementById('SHAKE'), isNull);
+
     final engine = TouchControllerEngine(preset: preset, canvasSize: canvasSize);
     final dpad = preset.elementById('dpad')!;
     final dpadRight = dpad.centerOn(canvasSize) + Offset(dpad.radius * 0.6, 0);
     final c1 = preset.elementById('1')!.centerOn(canvasSize);
     final c2 = preset.elementById('2')!.centerOn(canvasSize);
-    final cShake = preset.elementById('SHAKE')!.centerOn(canvasSize);
+    final cA = preset.elementById('A')!.centerOn(canvasSize);
 
+    // Sideways default: pressing screen right sends physical WiiMote D_DOWN (Mario Right).
     final r1 = engine.onPointerDown(1, dpadRight);
-    expect(r1.pressedDpadKeys, {'D_RIGHT'});
+    expect(r1.pressedDpadKeys, {'D_DOWN'});
     expect(r1.visualDpadDirections, {'right'});
 
     final r2 = engine.onPointerDown(2, c1, radiusMajor: 0);
     expect(r2.pressedButtons, {'1'});
-    expect(r2.pressedDpadKeys, {'D_RIGHT'});
+    expect(r2.pressedDpadKeys, {'D_DOWN'});
 
     final r3 = engine.onPointerMove(2, Offset.lerp(c1, c2, 0.55)!, radiusMajor: 0);
     expect(r3.pressedButtons, {'1', '2'});
-    expect(r3.pressedDpadKeys, {'D_RIGHT'});
+    expect(r3.pressedDpadKeys, {'D_DOWN'});
 
-    final r4 = engine.onPointerDown(3, cShake);
-    expect(r4.shakeTriggered, isTrue);
-    expect(r4.hapticCues, contains(TouchHapticCue.pressShake));
-    expect(r4.dsuStateDiff, isEmpty); // SHAKE is not a DSU digital button
-
-    // Holding/moving on SHAKE must NOT re-trigger rising edge.
-    final r5 = engine.onPointerMove(3, cShake + const Offset(2, 0));
-    expect(r5.shakeTriggered, isFalse);
+    final r4 = engine.onPointerDown(3, cA);
+    expect(r4.pressedButtons, {'1', '2', 'A'});
+    expect(r4.dsuStateDiff, {'A': 0xFF});
   });
 
-  test('D-Pad pointer capture ignores other buttons and supports sideways 90° rotation', () {
-    final preset = makePreset().copyWith(rotateDpadForSideways: true);
+  test('Sideways default rotates all 4 D-Pad directions 90° and captures pointer', () {
+    final preset = makePreset();
     final engine = TouchControllerEngine(preset: preset, canvasSize: canvasSize);
     final dpad = preset.elementById('dpad')!;
     final cDpad = dpad.centerOn(canvasSize);
     final c1 = preset.elementById('1')!.centerOn(canvasSize);
 
-    // Down on D-Pad right -> with 90° rotation, maps to D_DOWN.
-    final r1 = engine.onPointerDown(1, cDpad + Offset(dpad.radius * 0.65, 0));
-    expect(r1.visualDpadDirections, {'right'});
-    expect(r1.pressedDpadKeys, {'D_DOWN'});
+    // Up -> D_RIGHT, Right -> D_DOWN, Down -> D_LEFT, Left -> D_UP
+    final up = engine.onPointerDown(1, cDpad + Offset(0, -dpad.radius * 0.65));
+    expect(up.pressedDpadKeys, {'D_RIGHT'});
+    final right = engine.onPointerMove(1, cDpad + Offset(dpad.radius * 0.65, 0));
+    expect(right.pressedDpadKeys, {'D_DOWN'});
+    final down = engine.onPointerMove(1, cDpad + Offset(0, dpad.radius * 0.65));
+    expect(down.pressedDpadKeys, {'D_LEFT'});
+    final left = engine.onPointerMove(1, cDpad + Offset(-dpad.radius * 0.65, 0));
+    expect(left.pressedDpadKeys, {'D_UP'});
 
     // Drag that same pointer all the way over button 1 -> still owned by D-Pad!
-    final r2 = engine.onPointerMove(1, c1);
-    expect(r2.pressedButtons, isEmpty);
-    expect(r2.pressedDpadKeys, isNotEmpty);
+    final over1 = engine.onPointerMove(1, c1);
+    expect(over1.pressedButtons, isEmpty);
+    expect(over1.pressedDpadKeys, isNotEmpty);
 
     // Up on D-Pad -> clears D-Pad.
-    final r3 = engine.onPointerUp(1);
-    expect(r3.pressedDpadKeys, isEmpty);
-    expect(r3.dsuStateDiff, {'D_DOWN': 0x00});
+    final released = engine.onPointerUp(1);
+    expect(released.pressedDpadKeys, isEmpty);
   });
 }

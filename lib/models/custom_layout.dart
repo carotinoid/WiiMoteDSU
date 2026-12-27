@@ -47,7 +47,8 @@ class ControllerElement {
     );
   }
 
-  Offset centerOn(Size canvasSize) => Offset(x * canvasSize.width, y * canvasSize.height);
+  Offset centerOn(Size canvasSize) =>
+      Offset(x * canvasSize.width, y * canvasSize.height);
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -111,7 +112,8 @@ class OneTwoTuning {
       touchRadiusSensitivity:
           (touchRadiusSensitivity ?? this.touchRadiusSensitivity).clamp(0.0, 2.5),
       bridgeEnabled: bridgeEnabled ?? this.bridgeEnabled,
-      bridgeWidthRatio: (bridgeWidthRatio ?? this.bridgeWidthRatio).clamp(0.4, 1.4),
+      bridgeWidthRatio:
+          (bridgeWidthRatio ?? this.bridgeWidthRatio).clamp(0.4, 1.4),
       bridgeTriggerRatio:
           (bridgeTriggerRatio ?? this.bridgeTriggerRatio).clamp(0.20, 0.48),
       hysteresisRatio: (hysteresisRatio ?? this.hysteresisRatio).clamp(0.0, 0.20),
@@ -229,7 +231,10 @@ class ControllerLayoutPreset {
   }) {
     final one = elementById('1');
     final two = elementById('2');
-    if (one == null || two == null || canvasSize.width <= 0 || canvasSize.height <= 0) {
+    if (one == null ||
+        two == null ||
+        canvasSize.width <= 0 ||
+        canvasSize.height <= 0) {
       return this;
     }
 
@@ -237,7 +242,8 @@ class ControllerLayoutPreset {
     final c2 = two.centerOn(canvasSize);
     final mid = Offset((c1.dx + c2.dx) / 2.0, (c1.dy + c2.dy) / 2.0);
     final rad = angleDeg * math.pi / 180.0;
-    final halfVec = Offset(math.cos(rad) * spacingPx / 2.0, math.sin(rad) * spacingPx / 2.0);
+    final halfVec =
+        Offset(math.cos(rad) * spacingPx / 2.0, math.sin(rad) * spacingPx / 2.0);
 
     final nextC1 = mid - halfVec;
     final nextC2 = mid + halfVec;
@@ -269,7 +275,8 @@ class ControllerLayoutPreset {
     final name = json['name'];
     final rawElements = json['elements'];
     if (id is! String || name is! String || rawElements is! List) {
-      throw const FormatException('Invalid preset JSON: missing id, name, or elements.');
+      throw const FormatException(
+          'Invalid preset JSON: missing id, name, or elements.');
     }
 
     final orientationName = json['orientation'] as String? ?? 'landscapeLeft';
@@ -285,6 +292,7 @@ class ControllerLayoutPreset {
           }
           return ControllerElement.fromJson(item);
         })
+        .where((e) => e.id != 'SHAKE')
         .toList();
 
     final rawTuning = json['oneTwoTuning'];
@@ -309,7 +317,7 @@ class ControllerLayoutPreset {
           name: 'New Super Mario Bros. Wii (가로)',
           isBuiltIn: true,
           orientation: DeviceOrientation.landscapeLeft,
-          rotateDpadForSideways: false,
+          rotateDpadForSideways: true,
           elements: [
             ControllerElement(
               id: 'dpad',
@@ -339,15 +347,6 @@ class ControllerLayoutPreset {
               opacity: 0.90,
             ),
             ControllerElement(
-              id: 'SHAKE',
-              label: 'SHAKE',
-              shape: ControlShape.circle,
-              x: 0.72,
-              y: 0.34,
-              radius: 30,
-              opacity: 0.85,
-            ),
-            ControllerElement(
               id: 'A',
               label: 'A',
               shape: ControlShape.circle,
@@ -360,8 +359,8 @@ class ControllerLayoutPreset {
               id: 'B',
               label: 'B',
               shape: ControlShape.circle,
-              x: 0.62,
-              y: 0.44,
+              x: 0.74,
+              y: 0.34,
               radius: 22,
               opacity: 0.65,
             ),
@@ -449,15 +448,6 @@ class ControllerLayoutPreset {
               opacity: 0.85,
             ),
             ControllerElement(
-              id: 'SHAKE',
-              label: 'SHAKE',
-              shape: ControlShape.circle,
-              x: 0.78,
-              y: 0.54,
-              radius: 32,
-              opacity: 0.85,
-            ),
-            ControllerElement(
               id: 'MINUS',
               label: '-',
               shape: ControlShape.circle,
@@ -510,7 +500,7 @@ class ControllerLayoutPreset {
           name: 'Sideways WiiMote (심플 가로)',
           isBuiltIn: true,
           orientation: DeviceOrientation.landscapeLeft,
-          rotateDpadForSideways: false,
+          rotateDpadForSideways: true,
           elements: [
             ControllerElement(
               id: 'dpad',
@@ -540,15 +530,6 @@ class ControllerLayoutPreset {
               opacity: 0.92,
             ),
             ControllerElement(
-              id: 'SHAKE',
-              label: 'SHAKE',
-              shape: ControlShape.circle,
-              x: 0.74,
-              y: 0.30,
-              radius: 30,
-              opacity: 0.85,
-            ),
-            ControllerElement(
               id: 'A',
               label: 'A',
               shape: ControlShape.circle,
@@ -562,8 +543,8 @@ class ControllerLayoutPreset {
               id: 'B',
               label: 'B',
               shape: ControlShape.circle,
-              x: 0.62,
-              y: 0.42,
+              x: 0.74,
+              y: 0.32,
               radius: 22,
               opacity: 0.65,
               visible: false,

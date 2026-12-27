@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
-import 'package:udp/udp.dart';
 import 'package:wiimote_dsu/server/dsu_device_state.dart';
 import 'package:wiimote_dsu/server/events/change_slot_event.dart';
 
@@ -30,8 +29,13 @@ class DSUServer {
   final Map<String, _DsuClient> _clients = {};
   List<String> _lastReportedClients = const [];
   final List<DsuDeviceState?> slots = [null, null, null, null];
-  late UDP socket;
-  bool _socketReady = false;
+
+  RawDatagramSocket? _socket;
+  StreamSubscription<RawSocketEvent>? _socketSub;
+  Timer? _reportTimer;
+  Timer? _rebindTimer;
+  bool _paused = false;
+  bool _binding = false;
 
   DSUServer({
     this.portNum = 26760,
@@ -39,14 +43,190 @@ class DSUServer {
     this.onClientsChanged,
   });
 
+  bool get isSocketBound => _socket != null;
+  int? get boundPort => _socket?.port;
+  List<String> get connectedClientKeys => _clients.keys.toList()..sort();
+
   Future<void> init() async {
+    _paused = false;
     printSlots();
-    final sock = await UDP.bind(
-      Endpoint.unicast(InternetAddress.anyIPv4, port: Port(portNum)),
-    );
-    socket = sock;
-    _socketReady = true;
-    await start();
+    await bindSocket();
+    _startReportTimer();
+  }
+
+  Future<void> bindSocket() async {
+    if (_paused || _binding) {
+      return;
+    }
+    _binding = true;
+    _rebindTimer?.cancel();
+    _rebindTimer = null;
+
+    try {
+      _closeSocketOnly();
+
+      RawDatagramSocket sock;
+      final tryReusePort =
+          Platform.isLinux || Platform.isAndroid || Platform.isMacOS || Platform.isIOS;
+      try {
+        sock = await RawDatagramSocket.bind(
+          InternetAddress.anyIPv4,
+          portNum,
+          reuseAddress: true,
+          reusePort: tryReusePort,
+        );
+      } on SocketException {
+        sock = await RawDatagramSocket.bind(
+          InternetAddress.anyIPv4,
+          portNum,
+          reuseAddress: true,
+          reusePort: false,
+        );
+      }
+
+      if (_paused) {
+        sock.close();
+        return;
+      }
+
+      _socket = sock;
+      debugPrint(
+        "[udp] Listening on ${sock.address.address}:${sock.port}",
+      );
+
+      _socketSub = sock.listen(
+        (RawSocketEvent event) {
+          if (event == RawSocketEvent.read) {
+            while (_socket != null) {
+              Datagram? datagram;
+              try {
+                datagram = _socket?.receive();
+              } catch (_) {
+                _handleSocketBroken();
+                return;
+              }
+              if (datagram == null) {
+                break;
+              }
+              incoming(datagram);
+            }
+          } else if (event == RawSocketEvent.closed ||
+              event == RawSocketEvent.readClosed) {
+            _handleSocketBroken();
+          }
+        },
+        onError: (Object error) {
+          debugPrint("[udp] Socket error: $error");
+          _handleSocketBroken();
+        },
+        onDone: () {
+          if (!_paused) {
+            debugPrint("[udp] Socket stream closed unexpectedly");
+            _handleSocketBroken();
+          }
+        },
+        cancelOnError: false,
+      );
+    } catch (error) {
+      debugPrint("[udp] Failed to bind port $portNum: $error");
+      _scheduleRebind();
+    } finally {
+      _binding = false;
+    }
+  }
+
+  void _handleSocketBroken() {
+    if (_paused) {
+      return;
+    }
+    _closeSocketOnly();
+    _scheduleRebind();
+  }
+
+  void _scheduleRebind() {
+    if (_paused || _rebindTimer != null) {
+      return;
+    }
+    _rebindTimer = Timer(const Duration(milliseconds: 500), () {
+      _rebindTimer = null;
+      if (!_paused) {
+        bindSocket();
+      }
+    });
+  }
+
+  void _closeSocketOnly() {
+    _socketSub?.cancel();
+    _socketSub = null;
+    try {
+      _socket?.close();
+    } catch (_) {}
+    _socket = null;
+  }
+
+  void _startReportTimer() {
+    _reportTimer?.cancel();
+    if (_paused) {
+      return;
+    }
+    _reportTimer = Timer.periodic(const Duration(milliseconds: 5), (_) {
+      if (_paused || _socket == null) {
+        return;
+      }
+      _pruneExpiredClients();
+      if (_clients.isEmpty) {
+        return;
+      }
+      for (final device in slots) {
+        if (device != null) {
+          report(device);
+        }
+      }
+    });
+  }
+
+  /// Releases all pressed buttons, stops heartbeat, and closes the UDP socket
+  /// cleanly when the app goes to background so Android never leaves a dead fd.
+  void pause() {
+    _paused = true;
+    _rebindTimer?.cancel();
+    _rebindTimer = null;
+    _reportTimer?.cancel();
+    _reportTimer = null;
+    _releaseAllDeviceButtons();
+    _closeSocketOnly();
+    _clients.clear();
+    _notifyClientsIfChanged();
+    debugPrint("[udp] Server paused and socket closed");
+  }
+
+  Future<void> resume() async {
+    _paused = false;
+    await bindSocket();
+    _startReportTimer();
+    debugPrint("[udp] Server resumed");
+  }
+
+  Future<void> rebind() async {
+    _paused = false;
+    await bindSocket();
+    _startReportTimer();
+  }
+
+  void close() {
+    pause();
+  }
+
+  void _releaseAllDeviceButtons() {
+    for (final device in slots) {
+      if (device == null) continue;
+      for (final key in DsuDeviceState.keyMap.keys) {
+        if (key.startsWith('LEFT_ANALOG_') || key.startsWith('RIGHT_ANALOG_')) {
+          continue;
+        }
+        device.setState(key, 0x00);
+      }
+    }
   }
 
   void incoming(Datagram datagram) {
@@ -60,7 +240,7 @@ class DSUServer {
     final Uint8List type = message.sublist(16, 20);
 
     if (_listEq.equals(type, Message.TYPE_VERSION)) {
-      return; // ignore
+      incomingVersionRequest(address, port);
     } else if (_listEq.equals(type, Message.TYPE_PORTS)) {
       incomingPortRequest(message, address, port);
     } else if (_listEq.equals(type, Message.TYPE_DATA)) {
@@ -70,22 +250,26 @@ class DSUServer {
     }
   }
 
+  void incomingVersionRequest(InternetAddress address, int port) {
+    final versionData = Uint8List.fromList([0xE9, 0x03]); // protocol 1001
+    _sendPacket(Message().make(Message.TYPE_VERSION, versionData), address, port);
+  }
+
   void incomingPortRequest(
     Uint8List message,
     InternetAddress address,
     int port,
   ) {
-    if (!_socketReady || message.length < 24) {
+    if (message.length < 24) {
       return;
     }
     final int rawCount = message[20];
     final int requestsCount = rawCount.clamp(0, 4);
 
     for (var i = 0; i < requestsCount; i++) {
-      final Uint8List ports = sendPorts(i);
-      socket
-          .send(ports, Endpoint.unicast(address, port: Port(port)))
-          .catchError((_) => 0);
+      final int slotIdx = message.length > 24 + i ? message[24 + i] : i;
+      final Uint8List ports = sendPorts(slotIdx);
+      _sendPacket(ports, address, port);
     }
   }
 
@@ -94,11 +278,13 @@ class DSUServer {
     InternetAddress address,
     int port,
   ) {
-    if (message.length < 26) {
+    // Cemuhook DSU 0x100002 request layout:
+    // [0..19] header + type, [20] flags (0=all, 1=slot, 2=MAC), [21] slot, [22..27] MAC.
+    if (message.length < 22) {
       return;
     }
-    final int flags = message[24];
-    final int regId = message[25];
+    final int flags = message[20];
+    final int regId = message[21];
 
     final bool shouldRegister =
         flags == 0 || (flags == 1 && regId < 4) || flags == 2;
@@ -109,6 +295,11 @@ class DSUServer {
       if (isNew) {
         debugPrint("[udp] Client connected: $key");
         _notifyClientsIfChanged();
+      }
+      for (final device in slots) {
+        if (device != null) {
+          report(device);
+        }
       }
     }
   }
@@ -272,8 +463,23 @@ class DSUServer {
     return Message().make(Message.TYPE_DATA, data);
   }
 
+  void _sendPacket(Uint8List packet, InternetAddress address, int port) {
+    final sock = _socket;
+    if (sock == null || _paused) {
+      return;
+    }
+    try {
+      sock.send(packet, address, port);
+    } on SocketException catch (error) {
+      debugPrint("[udp] Send SocketException: $error");
+      _handleSocketBroken();
+    } catch (_) {
+      // Ignore transient non-socket errors.
+    }
+  }
+
   void report(DsuDeviceState device) {
-    if (!_socketReady || device.disconnected) {
+    if (_paused || _socket == null || device.disconnected) {
       return;
     }
 
@@ -298,7 +504,7 @@ class DSUServer {
   }
 
   void reportClean(DsuDeviceState device) {
-    if (!_socketReady) {
+    if (_paused || _socket == null) {
       return;
     }
     final int index = slots.indexOf(device);
@@ -320,13 +526,11 @@ class DSUServer {
   }
 
   void reportToClients(Uint8List message) {
-    if (!_socketReady) {
+    if (_paused || _socket == null) {
       return;
     }
     for (final client in _clients.values) {
-      socket
-          .send(message, Endpoint.unicast(client.address, port: Port(client.port)))
-          .catchError((_) => 0);
+      _sendPacket(message, client.address, client.port);
     }
   }
 
@@ -335,36 +539,6 @@ class DSUServer {
       if (device != null) {
         debugPrint("Slot: ${device.deviceName}");
       }
-    }
-  }
-
-  Future<void> start() async {
-    debugPrint(
-      "Start listening for incoming datagrams on "
-      "${socket.local.address} port ${socket.local.port!.value}",
-    );
-
-    socket.asStream().listen((datagram) {
-      if (datagram != null) {
-        incoming(datagram);
-      }
-    });
-
-    await reportLoop(const Duration(milliseconds: 5));
-  }
-
-  Future<void> reportLoop(Duration interval) async {
-    debugPrint("Report loop started (${interval.inMilliseconds}ms)");
-    while (true) {
-      _pruneExpiredClients();
-      if (_clients.isNotEmpty) {
-        for (final device in slots) {
-          if (device != null) {
-            report(device);
-          }
-        }
-      }
-      await Future.delayed(interval);
     }
   }
 

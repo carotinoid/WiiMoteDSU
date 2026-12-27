@@ -12,7 +12,6 @@ class AccSettings extends ChangeNotifier {
   bool invertAccZ = false;
   double sensitivity = 1.0;
   int samplingRateHz = 200;
-  double virtualShakeGainG = 3.2;
   bool landscapeAxisAutoSync = true;
 
   AccSettings(
@@ -24,7 +23,6 @@ class AccSettings extends ChangeNotifier {
     this.invertAccZ,
     this.sensitivity, {
     this.samplingRateHz = 200,
-    this.virtualShakeGainG = 3.2,
     this.landscapeAxisAutoSync = true,
   });
 
@@ -73,12 +71,6 @@ class AccSettings extends ChangeNotifier {
     preferences.setInt('acc_sampling_rate_hz', samplingRateHz);
   }
 
-  void setVirtualShakeGainG(double g) {
-    virtualShakeGainG = g.clamp(2.0, 5.0);
-    notifyListeners();
-    preferences.setDouble('virtual_shake_gain_g', virtualShakeGainG);
-  }
-
   void setLandscapeAxisAutoSync(bool value) {
     landscapeAxisAutoSync = value;
     notifyListeners();
@@ -93,7 +85,6 @@ class AccSettings extends ChangeNotifier {
     invertAccZ = false;
     sensitivity = 1.0;
     samplingRateHz = 200;
-    virtualShakeGainG = 3.2;
     landscapeAxisAutoSync = true;
     notifyListeners();
   }
@@ -110,8 +101,6 @@ class AccSettings extends ChangeNotifier {
       preferences.getBool('invert_acc_z') ?? false,
       (preferences.getDouble('acc_sensitivity') ?? 1.0).clamp(0.5, 3.0),
       samplingRateHz: rate,
-      virtualShakeGainG:
-          (preferences.getDouble('virtual_shake_gain_g') ?? 3.2).clamp(2.0, 5.0),
       landscapeAxisAutoSync:
           preferences.getBool('landscape_axis_auto_sync') ?? true,
     );
@@ -125,6 +114,5 @@ class AccSettings extends ChangeNotifier {
                invertAccZ: $invertAccZ,
                sensitivity: $sensitivity,
                samplingRateHz: $samplingRateHz,
-               virtualShakeGainG: $virtualShakeGainG,
                landscapeAxisAutoSync: $landscapeAxisAutoSync""";
 }

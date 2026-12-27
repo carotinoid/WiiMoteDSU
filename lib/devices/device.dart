@@ -36,8 +36,8 @@ class Device {
 
   StreamSubscription<AccelerometerEvent>? accSubscription;
   StreamSubscription<GyroscopeEvent>? gyroSubscription;
-  Timer? _virtualShakeTimer;
   bool _started = false;
+  bool _paused = false;
   int _appliedSamplingRateHz = 200;
   int _lastSentTimestampUs = 0;
 
@@ -63,10 +63,6 @@ class Device {
   double accX = 0;
   double accY = 0;
   double accZ = 0;
-
-  double _lastRealAccX = 0.0;
-  double _lastRealAccY = -1.0;
-  double _lastRealAccZ = 0.0;
 
   DeviceOrientation orientation = DeviceOrientation.portraitUp;
   int slot = 0;
@@ -117,7 +113,9 @@ class Device {
     invertAccZ = accSettings.invertAccZ;
     accSensitivity = accSettings.sensitivity;
 
-    if (_started && _appliedSamplingRateHz != accSettings.samplingRateHz) {
+    if (_started &&
+        !_paused &&
+        _appliedSamplingRateHz != accSettings.samplingRateHz) {
       _applySamplingRate();
     }
   }
@@ -162,12 +160,13 @@ class Device {
 
   void start() {
     _started = true;
+    _paused = false;
     _applySamplingRate();
 
     accSubscription?.cancel();
     accSubscription =
         motionSensors.accelerometer.listen((AccelerometerEvent event) {
-      if (!accEnabled) {
+      if (!accEnabled || _paused) {
         return;
       }
 
@@ -182,14 +181,6 @@ class Device {
         sensitivity: accSensitivity,
       );
 
-      _lastRealAccX = mapped.x;
-      _lastRealAccY = mapped.y;
-      _lastRealAccZ = mapped.z;
-
-      if (_virtualShakeTimer != null) {
-        return;
-      }
-
       accX = mapped.x;
       accY = mapped.y;
       accZ = mapped.z;
@@ -197,11 +188,15 @@ class Device {
       final ts = _nextTimestampUs();
       serverSendPort.send(AccEvent(slot, accX, accY, accZ, timestampUs: ts));
       telemetry.recordSample(accX, accY, accZ);
-      inputDebugState?.recordAccelSample(accX, accY, accZ, virtualShake: false);
+      inputDebugState?.recordAccelSample(accX, accY, accZ);
     });
 
     gyroSubscription?.cancel();
     gyroSubscription = motionSensors.gyroscope.listen((GyroscopeEvent event) {
+      if (_paused) {
+        return;
+      }
+
       final mapped = SensorMapper.mapGyroscope(
         event.x,
         event.y,
@@ -223,78 +218,25 @@ class Device {
     });
   }
 
-  /// Pure waveform generator for virtual shake injection.
-  static ({double x, double y, double z}) computeVirtualShakeOffset({
-    required int elapsedMs,
-    required int durationMs,
-    required double peakG,
-  }) {
-    if (elapsedMs < 0 || elapsedMs >= durationMs) {
-      return (x: 0.0, y: 0.0, z: 0.0);
-    }
-    if (elapsedMs < 50) {
-      return (x: peakG, y: peakG * 0.75, z: peakG);
-    }
-    if (elapsedMs < 100) {
-      return (x: -peakG, y: -peakG * 0.75, z: -peakG);
-    }
-    return (x: peakG * 0.8, y: peakG * 0.6, z: peakG * 0.8);
-  }
-
-  void triggerVirtualShake({
-    double? peakG,
-    Duration duration = const Duration(milliseconds: 150),
-  }) {
-    _virtualShakeTimer?.cancel();
-    final double peak = peakG ?? accSettings.virtualShakeGainG;
-    final int durationMs = duration.inMilliseconds;
-    final stopwatch = Stopwatch()..start();
-
-    void emitAt(int elapsedMs) {
-      final offset = computeVirtualShakeOffset(
-        elapsedMs: elapsedMs,
-        durationMs: durationMs,
-        peakG: peak,
-      );
-      final double sx = _lastRealAccX + offset.x;
-      final double sy = _lastRealAccY + offset.y;
-      final double sz = _lastRealAccZ + offset.z;
-
-      accX = sx;
-      accY = sy;
-      accZ = sz;
-
-      final ts = _nextTimestampUs();
-      final bool active = elapsedMs < durationMs;
-      serverSendPort.send(AccEvent(slot, sx, sy, sz, timestampUs: ts));
-      telemetry.recordSample(sx, sy, sz, virtualShake: active);
-      inputDebugState?.recordAccelSample(sx, sy, sz, virtualShake: active);
-    }
-
-    emitAt(0);
-    _virtualShakeTimer = Timer.periodic(
-      const Duration(milliseconds: 10),
-      (timer) {
-        final elapsed = stopwatch.elapsedMilliseconds;
-        if (elapsed >= durationMs) {
-          timer.cancel();
-          _virtualShakeTimer = null;
-          stopwatch.stop();
-          emitAt(durationMs);
-          return;
-        }
-        emitAt(elapsed);
-      },
-    );
-  }
-
-  void dispose() {
-    _virtualShakeTimer?.cancel();
-    _virtualShakeTimer = null;
+  /// Pauses sensor subscriptions when app moves to background.
+  void pause() {
+    _paused = true;
     accSubscription?.cancel();
     accSubscription = null;
     gyroSubscription?.cancel();
     gyroSubscription = null;
+  }
+
+  /// Re-subscribes motion sensors when app returns to foreground.
+  void resume() {
+    if (!_started) {
+      return;
+    }
+    start();
+  }
+
+  void dispose() {
+    pause();
     gyroSettings.removeListener(onGyroSettingsChanged);
     accSettings.removeListener(onAccSettingsChanged);
     deviceSettings.removeListener(onDeviceSettingsChanged);

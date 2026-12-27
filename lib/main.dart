@@ -11,6 +11,7 @@ import 'package:wiimote_dsu/models/device_settings.dart';
 import 'package:wiimote_dsu/models/gyro_settings.dart';
 import 'package:wiimote_dsu/models/input_debug_state.dart';
 import 'package:wiimote_dsu/models/layout_presets_store.dart';
+import 'package:wiimote_dsu/server/events/server_lifecycle_event.dart';
 import 'package:wiimote_dsu/server/events/server_status_event.dart';
 import 'package:wiimote_dsu/server/server_isolate.dart';
 import 'package:wiimote_dsu/ui/layouts/custom_canvas_layout.dart';
@@ -109,7 +110,38 @@ class MyHomePage extends StatefulWidget {
   _MyHomePageState createState() => _MyHomePageState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
+class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      context.read<Device>().pause();
+      context.read<InputDebugState>().clearKeys();
+      context.read<SendPort>().send(
+            const ServerLifecycleEvent(ServerLifecycleAction.pause),
+          );
+    } else if (state == AppLifecycleState.resumed) {
+      WakelockPlus.enable();
+      context.read<SendPort>().send(
+            const ServerLifecycleEvent(ServerLifecycleAction.resume),
+          );
+      context.read<Device>().resume();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;

@@ -1,16 +1,18 @@
+import 'dart:isolate';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:wiimote_dsu/devices/accel_telemetry.dart';
-import 'package:wiimote_dsu/devices/device.dart';
 import 'package:wiimote_dsu/models/acc_settings.dart';
 import 'package:wiimote_dsu/models/app_theme_settings.dart';
 import 'package:wiimote_dsu/models/device_settings.dart';
 import 'package:wiimote_dsu/models/gyro_settings.dart';
 import 'package:wiimote_dsu/models/input_debug_state.dart';
 import 'package:wiimote_dsu/models/layout_presets_store.dart';
+import 'package:wiimote_dsu/server/events/server_lifecycle_event.dart';
 import 'package:wiimote_dsu/server/events/server_status_event.dart';
 import 'package:wiimote_dsu/ui/screens/tutorial_screen.dart';
 import 'package:wiimote_dsu/ui/widgets/accel_graph.dart';
@@ -63,7 +65,6 @@ class _SettingsScreen extends State<SettingsScreen> {
           AccelTelemetry telemetry,
           Widget? child,
         ) {
-          final device = context.read<Device>();
           final presetsStore = context.read<LayoutPresetsStore>();
 
           return ListView(
@@ -76,7 +77,6 @@ class _SettingsScreen extends State<SettingsScreen> {
                 ),
                 child: AccelGraphWidget(
                   telemetry: telemetry,
-                  onTestShake: () => device.triggerVirtualShake(),
                 ),
               ),
               ListTile(
@@ -107,19 +107,6 @@ class _SettingsScreen extends State<SettingsScreen> {
                   divisions: 50,
                   label: '${accSettings.sensitivity.toStringAsFixed(2)}x',
                   onChanged: accSettings.setAccSensitivity,
-                ),
-              ),
-              ListTile(
-                title: Text(
-                  'Virtual Shake Peak: ±${accSettings.virtualShakeGainG.toStringAsFixed(1)} g',
-                ),
-                subtitle: Slider(
-                  value: accSettings.virtualShakeGainG.clamp(2.0, 5.0),
-                  min: 2.0,
-                  max: 5.0,
-                  divisions: 30,
-                  label: '${accSettings.virtualShakeGainG.toStringAsFixed(1)}g',
-                  onChanged: accSettings.setVirtualShakeGainG,
                 ),
               ),
               SwitchListTile(
@@ -162,6 +149,24 @@ class _SettingsScreen extends State<SettingsScreen> {
                     : const Text(
                         'Configure Dolphin Alternate Input Sources with an IP below',
                       ),
+                trailing: TextButton.icon(
+                  onPressed: () {
+                    context.read<SendPort>().send(
+                          const ServerLifecycleEvent(
+                            ServerLifecycleAction.rebind,
+                          ),
+                        );
+                    _refreshAddresses();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('DSU 서버 소켓을 재연결했습니다.'),
+                        duration: Duration(seconds: 1),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: const Text('재연결'),
+                ),
               ),
               FutureBuilder<List<LocalNetworkAddress>>(
                 future: _addressesFuture,

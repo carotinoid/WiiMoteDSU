@@ -10,6 +10,7 @@ import 'package:wiimote_dsu/server/events/change_slot_event.dart';
 import 'package:wiimote_dsu/server/events/gyro_event.dart';
 import 'package:wiimote_dsu/server/events/multi_button_event.dart';
 import 'package:wiimote_dsu/server/events/register_device_event.dart';
+import 'package:wiimote_dsu/server/events/server_lifecycle_event.dart';
 import 'package:wiimote_dsu/server/events/server_status_event.dart';
 
 class ServerIsolateHandle {
@@ -23,14 +24,23 @@ class ServerIsolateHandle {
 }
 
 class ServerIsolate {
+  static Isolate? _activeIsolate;
+
   static Future<ServerIsolateHandle> init() async {
+    // Kill any stale server isolate if Android recreates the Flutter engine
+    // within the same OS process, preventing port 26760 conflicts.
+    _activeIsolate?.kill(priority: Isolate.immediate);
+    _activeIsolate = null;
+
     final completer = Completer<SendPort>();
     final statusNotifier = ServerStatusNotifier();
     final isolateToMainStream = ReceivePort();
 
     isolateToMainStream.listen((data) {
       if (data is SendPort) {
-        completer.complete(data);
+        if (!completer.isCompleted) {
+          completer.complete(data);
+        }
       } else if (data is ServerStatusEvent) {
         statusNotifier.updateClients(data.connectedClients);
       } else {
@@ -38,7 +48,8 @@ class ServerIsolate {
       }
     });
 
-    await Isolate.spawn(_serverIsolate, [isolateToMainStream.sendPort]);
+    _activeIsolate =
+        await Isolate.spawn(_serverIsolate, [isolateToMainStream.sendPort]);
     final sendPort = await completer.future;
     return ServerIsolateHandle(
       sendPort: sendPort,
@@ -54,7 +65,7 @@ class ServerIsolate {
       },
     );
 
-    server.init();
+    unawaited(server.init());
 
     final mainToIsolateStream = ReceivePort();
     isolateToMainStream.send(mainToIsolateStream.sendPort);
@@ -69,6 +80,15 @@ class ServerIsolate {
             slot: data.slot,
           ),
         );
+      } else if (data is ServerLifecycleEvent) {
+        switch (data.action) {
+          case ServerLifecycleAction.pause:
+            server.pause();
+          case ServerLifecycleAction.resume:
+            unawaited(server.resume());
+          case ServerLifecycleAction.rebind:
+            unawaited(server.rebind());
+        }
       } else if (data is ChangeSlotEvent) {
         server.changeSlot(data);
       } else if (data is GyroEvent) {

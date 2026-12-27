@@ -7,6 +7,8 @@ import 'package:wiimote_dsu/models/custom_layout.dart';
 class LayoutPresetsStore extends ChangeNotifier {
   static const String _kPresetsKey = 'custom_layout_presets_v1';
   static const String _kActivePresetIdKey = 'active_layout_preset_id_v1';
+  static const String _kSidewaysDpadMigrationKey =
+      'sideways_dpad_default_migrated_v2';
 
   final SharedPreferences preferences;
   List<ControllerLayoutPreset> _presets;
@@ -33,7 +35,9 @@ class LayoutPresetsStore extends ChangeNotifier {
   factory LayoutPresetsStore.load(SharedPreferences preferences) {
     final defaults = ControllerLayoutPreset.builtInPresets();
     final raw = preferences.getString(_kPresetsKey);
-    List<ControllerLayoutPreset> merged = List<ControllerLayoutPreset>.from(defaults);
+    List<ControllerLayoutPreset> merged =
+        List<ControllerLayoutPreset>.from(defaults);
+    bool needsPersist = false;
 
     if (raw != null && raw.isNotEmpty) {
       try {
@@ -58,12 +62,29 @@ class LayoutPresetsStore extends ChangeNotifier {
       }
     }
 
+    if (preferences.getBool(_kSidewaysDpadMigrationKey) != true) {
+      merged = [
+        for (final p in merged)
+          if (p.id == ControllerLayoutPreset.nsmbwId ||
+              p.id == ControllerLayoutPreset.classicSidewaysId)
+            p.copyWith(rotateDpadForSideways: true)
+          else
+            p,
+      ];
+      preferences.setBool(_kSidewaysDpadMigrationKey, true);
+      needsPersist = true;
+    }
+
     final storedActiveId = preferences.getString(_kActivePresetIdKey);
     final activeId = merged.any((p) => p.id == storedActiveId)
         ? storedActiveId!
         : merged.first.id;
 
-    return LayoutPresetsStore(preferences, merged, activeId);
+    final store = LayoutPresetsStore(preferences, merged, activeId);
+    if (needsPersist) {
+      store._persist();
+    }
+    return store;
   }
 
   void _persist() {
