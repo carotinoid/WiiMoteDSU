@@ -100,6 +100,8 @@ class _CustomCanvasLayoutState extends State<CustomCanvasLayout> {
           HapticFeedback.heavyImpact();
         case TouchHapticCue.releaseTwoKeepOne:
           HapticFeedback.selectionClick();
+        case TouchHapticCue.releaseOneKeepTwo:
+          HapticFeedback.selectionClick();
         case TouchHapticCue.pressTwo:
           HapticFeedback.mediumImpact();
         case TouchHapticCue.pressShake:
@@ -962,7 +964,7 @@ class _CustomCanvasLayoutState extends State<CustomCanvasLayout> {
         SwitchListTile(
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: const Text('Sticky-1 브릿지 존', style: TextStyle(fontSize: 12)),
+          title: const Text('1↔2 양방향 브릿지 존', style: TextStyle(fontSize: 12)),
           value: tuning.bridgeEnabled,
           onChanged: (val) => store.updateActivePreset(
             preset.copyWith(
@@ -984,12 +986,13 @@ class _CustomCanvasLayoutState extends State<CustomCanvasLayout> {
           ),
         ),
         _CompactSliderRow(
-          label: '브릿지 전환 위치',
-          valueText: '${(tuning.bridgeTriggerRatio * 100).round()}%',
-          value: tuning.bridgeTriggerRatio,
-          min: 0.25,
-          max: 0.65,
-          divisions: 40,
+          label: '브릿지 동시입력 구간',
+          valueText:
+              '${(tuning.bridgeTriggerRatio * 100).round()}%–${((1.0 - tuning.bridgeTriggerRatio) * 100).round()}%',
+          value: tuning.bridgeTriggerRatio.clamp(0.20, 0.48),
+          min: 0.20,
+          max: 0.48,
+          divisions: 28,
           onChanged: (val) => store.updateActivePreset(
             preset.copyWith(
               oneTwoTuning: tuning.copyWith(bridgeTriggerRatio: val),
@@ -1339,12 +1342,23 @@ class _ControllerCanvasPainter extends CustomPainter {
       ..strokeWidth = isBridgeActive ? 1.8 : 1.2;
     _drawDashedPath(canvas, Path()..addRRect(rect), strokePaint, 5, 4);
 
-    // Draw trigger threshold marker line across the capsule.
-    final tx = length * preset.oneTwoTuning.bridgeTriggerRatio;
+    // Draw symmetric bidirectional 1+2 bridge boundary lines across the capsule.
+    final lowRatio = preset.oneTwoTuning.bridgeTriggerRatio.clamp(0.20, 0.48);
+    final txLow = length * lowRatio;
+    final txHigh = length * (1.0 - lowRatio);
     final markerPaint = Paint()
       ..color = const Color(0xFFF5A623).withValues(alpha: 0.75)
       ..strokeWidth = 1.2;
-    canvas.drawLine(Offset(tx, -halfW + 4), Offset(tx, halfW - 4), markerPaint);
+    canvas.drawLine(
+      Offset(txLow, -halfW + 4),
+      Offset(txLow, halfW - 4),
+      markerPaint,
+    );
+    canvas.drawLine(
+      Offset(txHigh, -halfW + 4),
+      Offset(txHigh, halfW - 4),
+      markerPaint,
+    );
 
     canvas.restore();
   }

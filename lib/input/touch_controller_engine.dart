@@ -32,6 +32,7 @@ enum TouchHapticCue {
   pressOne,
   comboOneTwo,
   releaseTwoKeepOne,
+  releaseOneKeepTwo,
   pressTwo,
   pressShake,
   pressOther,
@@ -347,8 +348,30 @@ class TouchControllerEngine {
                     ? (1.0 + tuning.hysteresisRatio)
                     : 1.0);
 
+            final lowEnter = tuning.bridgeTriggerRatio.clamp(0.20, 0.48);
+            final highEnter = 1.0 - lowEnter;
+            final hyst = tuning.hysteresisRatio;
+            final lowBound = pointer.inBridgeActive
+                ? (lowEnter - hyst).clamp(0.08, lowEnter)
+                : lowEnter;
+            final highBound = pointer.inBridgeActive
+                ? (highEnter + hyst).clamp(highEnter, 0.92)
+                : highEnter;
+
+            final inCorridor = dPerp <= wBridge &&
+                t >= -(r1 / length) - 0.15 &&
+                t <= 1.0 + (r2 / length) + 0.15;
+            final inBridgeBand =
+                dPerp <= wBridge && t >= lowBound && t <= highBound;
+
             if (isNewDown) {
-              if (hit1 && !hit2) {
+              if (inBridgeBand || (hit1 && hit2)) {
+                hit1 = true;
+                hit2 = true;
+                pointer.startedOnOne = true;
+                pointer.startedOnTwoOnly = false;
+                pointer.inBridgeActive = true;
+              } else if (hit1 && !hit2) {
                 pointer.startedOnOne = true;
                 pointer.startedOnTwoOnly = false;
                 pointer.inBridgeActive = false;
@@ -356,40 +379,26 @@ class TouchControllerEngine {
                 pointer.startedOnTwoOnly = true;
                 pointer.startedOnOne = false;
                 pointer.inBridgeActive = false;
-              } else if (hit1 && hit2) {
-                pointer.startedOnOne = true;
-                pointer.startedOnTwoOnly = false;
-                pointer.inBridgeActive = true;
-              } else if (t >= 0.35 && t <= 0.65 && dPerp <= wBridge * 0.8) {
-                hit1 = true;
-                hit2 = true;
-                pointer.startedOnOne = true;
-                pointer.startedOnTwoOnly = false;
-                pointer.inBridgeActive = true;
-              }
-            } else if (pointer.startedOnOne) {
-              final inCorridor = dPerp <= wBridge &&
-                  t >= -(r1 / length) - 0.15 &&
-                  t <= 1.0 + (r2 / length) + 0.15;
-              if (inCorridor) {
-                // Sticky-1 keeps button 1 pressed while extending toward 2.
-                hit1 = true;
-                final was2Held = pointer.heldButtons.contains('2');
-                final threshold = was2Held
-                    ? (tuning.bridgeTriggerRatio - tuning.hysteresisRatio)
-                        .clamp(0.10, 0.90)
-                    : tuning.bridgeTriggerRatio;
-                if (t >= threshold) {
-                  hit2 = true;
-                  pointer.inBridgeActive = true;
-                } else {
-                  pointer.inBridgeActive = false;
-                }
               } else {
                 pointer.inBridgeActive = false;
               }
+            } else if (inBridgeBand) {
+              // Symmetric bidirectional bridge: both 1 and 2 are active.
+              hit1 = true;
+              hit2 = true;
+              pointer.inBridgeActive = true;
             } else {
               pointer.inBridgeActive = false;
+              // Prevent dead-gap dropouts while sliding continuously across the 1<->2 corridor.
+              final wasInCluster = pointer.heldButtons.contains('1') ||
+                  pointer.heldButtons.contains('2');
+              if (inCorridor && wasInCluster) {
+                if (t < lowBound && !hit2) {
+                  hit1 = true;
+                } else if (t > highBound && !hit1) {
+                  hit2 = true;
+                }
+              }
             }
           } else {
             pointer.inBridgeActive = false;
@@ -462,6 +471,8 @@ class TouchControllerEngine {
       cues.add(TouchHapticCue.comboOneTwo);
     } else if (prevHas1 && prevHas2 && nextHas1 && !nextHas2) {
       cues.add(TouchHapticCue.releaseTwoKeepOne);
+    } else if (prevHas1 && prevHas2 && !nextHas1 && nextHas2) {
+      cues.add(TouchHapticCue.releaseOneKeepTwo);
     } else if (nextHas1 && !prevHas1) {
       cues.add(TouchHapticCue.pressOne);
     } else if (nextHas2 && !prevHas2) {

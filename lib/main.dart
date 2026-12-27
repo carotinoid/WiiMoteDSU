@@ -16,12 +16,9 @@ import 'package:wiimote_dsu/server/server_isolate.dart';
 import 'package:wiimote_dsu/ui/layouts/custom_canvas_layout.dart';
 import 'package:wiimote_dsu/ui/screens/device_screen.dart';
 import 'package:wiimote_dsu/ui/screens/settings_screen.dart';
-import 'package:wiimote_dsu/ui/screens/tutorial_screen.dart';
 import 'package:wiimote_dsu/ui/theme/app_themes.dart';
 import 'package:wiimote_dsu/ui/widgets/input_debug_popup.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
-
-const String _kTutorialCompletedKey = 'tutorial_completed';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -88,55 +85,16 @@ class WiiMoteDSUApp extends StatelessWidget {
       builder: (context, themeSettings, _) {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
-          title: 'WiiMoteDSU',
+          title: 'DSU Controller',
           theme: AppThemes.lightTheme,
           darkTheme: themeSettings.useBlackWiiTheme
               ? AppThemes.blackWiiTheme
               : AppThemes.darkTheme,
           themeMode: themeSettings.themeMode,
-          home: _TutorialGate(title: 'WiiMoteDSU', preferences: preferences),
+          home: MyHomePage(title: 'DSU Controller', preferences: preferences),
         );
       },
     );
-  }
-}
-
-class _TutorialGate extends StatefulWidget {
-  final SharedPreferences preferences;
-  final String title;
-
-  const _TutorialGate({required this.preferences, required this.title});
-
-  @override
-  State<_TutorialGate> createState() => _TutorialGateState();
-}
-
-class _TutorialGateState extends State<_TutorialGate> {
-  bool _showTutorial = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final completed = widget.preferences.getBool(_kTutorialCompletedKey);
-    _showTutorial = completed != true;
-  }
-
-  void _openHome(BuildContext context) {
-    widget.preferences.setBool(_kTutorialCompletedKey, true);
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(
-        builder: (_) =>
-            MyHomePage(title: widget.title, preferences: widget.preferences),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_showTutorial) {
-      return TutorialScreen(onComplete: _openHome);
-    }
-    return MyHomePage(title: widget.title, preferences: widget.preferences);
   }
 }
 

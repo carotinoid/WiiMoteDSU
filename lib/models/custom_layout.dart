@@ -83,7 +83,7 @@ class OneTwoTuning {
   final double touchRadiusSensitivity; // 0.0..2.5
   final bool bridgeEnabled;
   final double bridgeWidthRatio; // 0.4..1.4
-  final double bridgeTriggerRatio; // 0.25..0.65
+  final double bridgeTriggerRatio; // 0.20..0.48 (symmetric bridge: ratio .. 1-ratio)
   final double hysteresisRatio; // 0.0..0.20
   final bool showTouchDebug;
   final bool hapticsEnabled;
@@ -113,7 +113,7 @@ class OneTwoTuning {
       bridgeEnabled: bridgeEnabled ?? this.bridgeEnabled,
       bridgeWidthRatio: (bridgeWidthRatio ?? this.bridgeWidthRatio).clamp(0.4, 1.4),
       bridgeTriggerRatio:
-          (bridgeTriggerRatio ?? this.bridgeTriggerRatio).clamp(0.25, 0.65),
+          (bridgeTriggerRatio ?? this.bridgeTriggerRatio).clamp(0.20, 0.48),
       hysteresisRatio: (hysteresisRatio ?? this.hysteresisRatio).clamp(0.0, 0.20),
       showTouchDebug: showTouchDebug ?? this.showTouchDebug,
       hapticsEnabled: hapticsEnabled ?? this.hapticsEnabled,
@@ -140,7 +140,7 @@ class OneTwoTuning {
           ((json['bridgeWidthRatio'] as num?)?.toDouble() ?? 0.95).clamp(0.4, 1.4),
       bridgeTriggerRatio:
           ((json['bridgeTriggerRatio'] as num?)?.toDouble() ?? 0.38)
-              .clamp(0.25, 0.65),
+              .clamp(0.20, 0.48),
       hysteresisRatio:
           ((json['hysteresisRatio'] as num?)?.toDouble() ?? 0.08).clamp(0.0, 0.20),
       showTouchDebug: json['showTouchDebug'] as bool? ?? false,

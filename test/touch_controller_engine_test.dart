@@ -110,6 +110,73 @@ void main() {
     expect(up.dsuStateDiff, {'1': 0x00});
   });
 
+  test('Bidirectional bridge freely transitions 1 -> 1,2 -> 2 -> 2,1 -> 1', () {
+    final preset = makePreset(
+      tuning: const OneTwoTuning(
+        touchRadiusSensitivity: 1.0,
+        bridgeEnabled: true,
+        bridgeTriggerRatio: 0.38,
+        hysteresisRatio: 0.08,
+      ),
+    );
+    final engine = TouchControllerEngine(preset: preset, canvasSize: canvasSize);
+    final c1 = preset.elementById('1')!.centerOn(canvasSize);
+    final c2 = preset.elementById('2')!.centerOn(canvasSize);
+
+    // 1
+    final s1 = engine.onPointerDown(1, c1, radiusMajor: 0.0);
+    expect(s1.pressedButtons, {'1'});
+
+    // 1 -> 1,2
+    final s12 = engine.onPointerMove(1, Offset.lerp(c1, c2, 0.50)!, radiusMajor: 0.0);
+    expect(s12.pressedButtons, {'1', '2'});
+    expect(s12.hapticCues, contains(TouchHapticCue.comboOneTwo));
+
+    // Hysteresis on upper side (0.62..0.70): stays 1,2 at t=0.66
+    final sBandHigh = engine.onPointerMove(1, Offset.lerp(c1, c2, 0.66)!, radiusMajor: 0.0);
+    expect(sBandHigh.pressedButtons, {'1', '2'});
+    expect(sBandHigh.dsuStateDiff, isEmpty);
+
+    // 1,2 -> 2 (beyond 0.62 + 0.08 = 0.70)
+    final s2 = engine.onPointerMove(1, Offset.lerp(c1, c2, 0.85)!, radiusMajor: 0.0);
+    expect(s2.pressedButtons, {'2'});
+    expect(s2.dsuStateDiff, {'1': 0x00});
+    expect(s2.hapticCues, contains(TouchHapticCue.releaseOneKeepTwo));
+
+    // 2 -> 2,1 (slide back into 0.38..0.62)
+    final s21 = engine.onPointerMove(1, Offset.lerp(c1, c2, 0.55)!, radiusMajor: 0.0);
+    expect(s21.pressedButtons, {'1', '2'});
+    expect(s21.dsuStateDiff, {'1': 0xFF});
+    expect(s21.hapticCues, contains(TouchHapticCue.comboOneTwo));
+
+    // 2,1 -> 1 (slide back below 0.38 - 0.08 = 0.30)
+    final sBack1 = engine.onPointerMove(1, Offset.lerp(c1, c2, 0.15)!, radiusMajor: 0.0);
+    expect(sBack1.pressedButtons, {'1'});
+    expect(sBack1.dsuStateDiff, {'2': 0x00});
+    expect(sBack1.hapticCues, contains(TouchHapticCue.releaseTwoKeepOne));
+
+    // Up clears
+    final sUp = engine.onPointerUp(1);
+    expect(sUp.pressedButtons, isEmpty);
+    expect(sUp.dsuStateDiff, {'1': 0x00});
+  });
+
+  test('Starting on 2 can smoothly slide 2 -> 2,1 -> 1', () {
+    final preset = makePreset();
+    final engine = TouchControllerEngine(preset: preset, canvasSize: canvasSize);
+    final c1 = preset.elementById('1')!.centerOn(canvasSize);
+    final c2 = preset.elementById('2')!.centerOn(canvasSize);
+
+    final down2 = engine.onPointerDown(2, c2, radiusMajor: 0.0);
+    expect(down2.pressedButtons, {'2'});
+
+    final mid = engine.onPointerMove(2, Offset.lerp(c1, c2, 0.50)!, radiusMajor: 0.0);
+    expect(mid.pressedButtons, {'1', '2'});
+
+    final end1 = engine.onPointerMove(2, c1, radiusMajor: 0.0);
+    expect(end1.pressedButtons, {'1'});
+  });
+
   test('Hysteresis prevents chatter on button circle boundary', () {
     final preset = makePreset(
       tuning: const OneTwoTuning(

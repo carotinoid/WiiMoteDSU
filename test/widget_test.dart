@@ -238,4 +238,63 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('SPIN'), findsNothing);
   });
+
+  testWidgets('Fresh launch opens controller directly without onboarding tutorial and uses DSU Controller title',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(840, 390);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final gyroSettings = GyroSettings.getSettings(prefs);
+    final accSettings = AccSettings.getSettings(prefs);
+    final deviceSettings = DeviceSettings.getSettings(prefs);
+    final appThemeSettings = AppThemeSettings.getSettings(prefs);
+    final layoutPresetsStore = LayoutPresetsStore.load(prefs);
+    final inputDebugState = InputDebugState.getSettings(prefs);
+    final serverStatusNotifier = ServerStatusNotifier();
+    final receivePort = ReceivePort();
+    final device = Device(
+      gyroSettings,
+      accSettings,
+      deviceSettings,
+      receivePort.sendPort,
+      inputDebugState: inputDebugState,
+    );
+    addTearDown(() {
+      device.dispose();
+      inputDebugState.dispose();
+      receivePort.close();
+    });
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<GyroSettings>.value(value: gyroSettings),
+          ChangeNotifierProvider<AccSettings>.value(value: accSettings),
+          ChangeNotifierProvider<DeviceSettings>.value(value: deviceSettings),
+          ChangeNotifierProvider<AppThemeSettings>.value(value: appThemeSettings),
+          ChangeNotifierProvider<LayoutPresetsStore>.value(
+            value: layoutPresetsStore,
+          ),
+          ChangeNotifierProvider<InputDebugState>.value(value: inputDebugState),
+          ChangeNotifierProvider<ServerStatusNotifier>.value(
+            value: serverStatusNotifier,
+          ),
+          Provider<Device>.value(value: device),
+          ChangeNotifierProvider<AccelTelemetry>.value(value: device.telemetry),
+          Provider<SendPort>.value(value: receivePort.sendPort),
+        ],
+        child: WiiMoteDSUApp(prefs),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Skip'), findsNothing);
+    expect(find.widgetWithIcon(IconButton, Icons.settings), findsOneWidget);
+    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app.title, 'DSU Controller');
+  });
 }
