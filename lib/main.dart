@@ -3,39 +3,53 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wiimote_dsu/devices/accel_telemetry.dart';
 import 'package:wiimote_dsu/devices/device.dart';
 import 'package:wiimote_dsu/models/acc_settings.dart';
 import 'package:wiimote_dsu/models/app_theme_settings.dart';
 import 'package:wiimote_dsu/models/device_settings.dart';
-import 'package:wiimote_dsu/ui/theme/app_themes.dart';
 import 'package:wiimote_dsu/models/gyro_settings.dart';
+import 'package:wiimote_dsu/models/input_debug_state.dart';
+import 'package:wiimote_dsu/models/layout_presets_store.dart';
+import 'package:wiimote_dsu/server/events/server_status_event.dart';
 import 'package:wiimote_dsu/server/server_isolate.dart';
+import 'package:wiimote_dsu/ui/layouts/custom_canvas_layout.dart';
 import 'package:wiimote_dsu/ui/screens/device_screen.dart';
 import 'package:wiimote_dsu/ui/screens/settings_screen.dart';
 import 'package:wiimote_dsu/ui/screens/tutorial_screen.dart';
+import 'package:wiimote_dsu/ui/theme/app_themes.dart';
+import 'package:wiimote_dsu/ui/widgets/input_debug_popup.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 const String _kTutorialCompletedKey = 'tutorial_completed';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   final prefs = await SharedPreferences.getInstance();
 
   final gyroSettings = GyroSettings.getSettings(prefs);
   final accSettings = AccSettings.getSettings(prefs);
   final deviceSettings = DeviceSettings.getSettings(prefs);
   final appThemeSettings = AppThemeSettings.getSettings(prefs);
+  final layoutPresetsStore = LayoutPresetsStore.load(prefs);
+  final inputDebugState = InputDebugState.getSettings(prefs);
 
-  final mainToIsolateStream = await ServerIsolate.init();
+  await SystemChrome.setPreferredOrientations(
+    deviceSettings.getPreferredOrientations(
+      customCanvasOrientation: layoutPresetsStore.activePreset.orientation,
+    ),
+  );
+
+  final serverHandle = await ServerIsolate.init();
 
   final dsuDevice = Device(
     gyroSettings,
     accSettings,
     deviceSettings,
-    mainToIsolateStream,
+    serverHandle.sendPort,
+    inputDebugState: inputDebugState,
   );
-  mainToIsolateStream.send(dsuDevice);
+  serverHandle.sendPort.send(dsuDevice.toRegisterEvent());
   dsuDevice.start();
 
   WakelockPlus.enable();
@@ -47,7 +61,16 @@ void main() async {
         ChangeNotifierProvider<AccSettings>.value(value: accSettings),
         ChangeNotifierProvider<DeviceSettings>.value(value: deviceSettings),
         ChangeNotifierProvider<AppThemeSettings>.value(value: appThemeSettings),
-        Provider<SendPort>.value(value: mainToIsolateStream),
+        ChangeNotifierProvider<LayoutPresetsStore>.value(
+          value: layoutPresetsStore,
+        ),
+        ChangeNotifierProvider<InputDebugState>.value(value: inputDebugState),
+        ChangeNotifierProvider<ServerStatusNotifier>.value(
+          value: serverHandle.statusNotifier,
+        ),
+        Provider<Device>.value(value: dsuDevice),
+        ChangeNotifierProvider<AccelTelemetry>.value(value: dsuDevice.telemetry),
+        Provider<SendPort>.value(value: serverHandle.sendPort),
       ],
       child: WiiMoteDSUApp(prefs),
     ),
@@ -119,7 +142,7 @@ class _TutorialGateState extends State<_TutorialGate> {
 
 class MyHomePage extends StatefulWidget {
   MyHomePage({Key? key, required this.title, required this.preferences})
-    : super(key: key);
+      : super(key: key);
 
   final String title;
   final SharedPreferences preferences;
@@ -130,46 +153,48 @@ class MyHomePage extends StatefulWidget {
 
 class _MyHomePageState extends State<MyHomePage> {
   @override
-  void initState() {
-    super.initState();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final deviceSettings = context.watch<DeviceSettings>();
+    final isCustomCanvas =
+        deviceSettings.deviceName == CustomCanvasLayout.name;
+
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
       child: Scaffold(
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         body: Stack(
           children: <Widget>[
-            DeviceScreen(),
-            Positioned(
-              top: 42.0,
-              left: 2.0,
-              child: IconButton(
-                icon: Icon(Icons.settings),
-                onPressed: () => _openSettings(context),
+            DeviceScreen(onOpenSettings: () => _openSettings(context)),
+            if (!isCustomCanvas) ...[
+              Positioned(
+                top: 42.0,
+                left: 2.0,
+                child: IconButton(
+                  icon: const Icon(Icons.settings),
+                  onPressed: () => _openSettings(context),
+                ),
               ),
-            ),
-            Positioned(
-              top: 42.0,
-              right: 2.0,
-              child: Consumer<DeviceSettings>(
-                builder: (context, settings, child) {
-                  return IconButton(
-                    icon: Text(
-                      "${settings.slot}",
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16.0,
+              Positioned(
+                top: 42.0,
+                right: 2.0,
+                child: Consumer<DeviceSettings>(
+                  builder: (context, settings, child) {
+                    return IconButton(
+                      icon: Text(
+                        "${settings.slot}",
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16.0,
+                        ),
                       ),
-                    ),
-                    onPressed: null,
-                  );
-                },
+                      onPressed: null,
+                    );
+                  },
+                ),
               ),
-            ),
+            ],
+            const InputDebugPopup(),
           ],
         ),
       ),

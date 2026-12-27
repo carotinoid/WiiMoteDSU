@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:wiimote_dsu/models/device_settings.dart';
+import 'package:wiimote_dsu/models/input_debug_state.dart';
 import 'package:wiimote_dsu/ui/theme/wii_controller_theme.dart';
 import 'package:wiimote_dsu/server/events/button_event.dart';
 
@@ -29,11 +30,22 @@ class DpadArrow extends StatelessWidget {
         return Listener(
           onPointerDown: (details) {
             HapticFeedback.mediumImpact();
+            Provider.of<InputDebugState?>(context, listen: false)
+                ?.updateKey(btnType, 0xFF);
             context.read<SendPort>().send(
               ButtonEvent(settings.slot, btnType, 0xFF),
             );
           },
           onPointerUp: (details) {
+            Provider.of<InputDebugState?>(context, listen: false)
+                ?.updateKey(btnType, 0x00);
+            context.read<SendPort>().send(
+              ButtonEvent(settings.slot, btnType, 0x00),
+            );
+          },
+          onPointerCancel: (details) {
+            Provider.of<InputDebugState?>(context, listen: false)
+                ?.updateKey(btnType, 0x00);
             context.read<SendPort>().send(
               ButtonEvent(settings.slot, btnType, 0x00),
             );

@@ -1,102 +1,146 @@
+import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/foundation.dart';
 import 'package:udp/udp.dart';
-import 'package:wiimote_dsu/devices/device.dart';
-import 'package:synchronized/extension.dart';
+import 'package:wiimote_dsu/server/dsu_device_state.dart';
 import 'package:wiimote_dsu/server/events/change_slot_event.dart';
 
 import 'message.dart';
 
+class _DsuClient {
+  final InternetAddress address;
+  final int port;
+  DateTime lastSeen;
+
+  _DsuClient(this.address, this.port, this.lastSeen);
+
+  String get key => '${address.address}:$port';
+}
+
 class DSUServer {
-  var timeOut = 20; // seconds
-  var portNum = 26760;
-  var counter = 0;
-  Map<InternetAddress, int> clients = new Map();
-  List<Device?> slots = [null, null, null, null];
+  static const ListEquality<int> _listEq = ListEquality<int>();
+
+  final int timeOut; // seconds
+  final int portNum;
+  final void Function(List<String> clients)? onClientsChanged;
+
+  int counter = 0;
+  final Map<String, _DsuClient> _clients = {};
+  List<String> _lastReportedClients = const [];
+  final List<DsuDeviceState?> slots = [null, null, null, null];
   late UDP socket;
+  bool _socketReady = false;
 
-  DSUServer({this.portNum = 26760});
+  DSUServer({
+    this.portNum = 26760,
+    this.timeOut = 20,
+    this.onClientsChanged,
+  });
 
-  init() async {
+  Future<void> init() async {
     printSlots();
-    UDP
-        .bind(Endpoint.unicast(InternetAddress.anyIPv4, port: Port(portNum)))
-        .then((sock) {
-          socket = sock;
-          this.start();
-        });
+    final sock = await UDP.bind(
+      Endpoint.unicast(InternetAddress.anyIPv4, port: Port(portNum)),
+    );
+    socket = sock;
+    _socketReady = true;
+    await start();
   }
 
-  incoming(Datagram datagram) {
-    Uint8List message = datagram.data;
-    InternetAddress address = datagram.address;
-    int port = datagram.port;
-    Uint8List type = message.sublist(16, 20);
+  void incoming(Datagram datagram) {
+    final Uint8List message = datagram.data;
+    if (message.length < 20) {
+      return;
+    }
 
-    Function eq = const ListEquality().equals;
+    final InternetAddress address = datagram.address;
+    final int port = datagram.port;
+    final Uint8List type = message.sublist(16, 20);
 
-    if (eq(type, Message.TYPE_VERSION)) {
+    if (_listEq.equals(type, Message.TYPE_VERSION)) {
       return; // ignore
-    } else if (eq(type, Message.TYPE_PORTS)) {
-      this.incomingPortRequest(message, address, port);
-    } else if (eq(type, Message.TYPE_DATA)) {
-      this.incomingDataRequest(message, address, port);
+    } else if (_listEq.equals(type, Message.TYPE_PORTS)) {
+      incomingPortRequest(message, address, port);
+    } else if (_listEq.equals(type, Message.TYPE_DATA)) {
+      incomingDataRequest(message, address, port);
     } else {
-      print("[udp] Unknown message type: " + (type.toString()));
+      debugPrint("[udp] Unknown message type: $type");
     }
   }
 
-  incomingPortRequest(
+  void incomingPortRequest(
     Uint8List message,
     InternetAddress address,
     int port,
-  ) async {
-    var requestsCount = message.sublist(20, 24)[0];
+  ) {
+    if (!_socketReady || message.length < 24) {
+      return;
+    }
+    final int rawCount = message[20];
+    final int requestsCount = rawCount.clamp(0, 4);
 
     for (var i = 0; i < requestsCount; i++) {
-      Uint8List ports = this.sendPorts(i);
+      final Uint8List ports = sendPorts(i);
       socket
           .send(ports, Endpoint.unicast(address, port: Port(port)))
-          .then((value) {});
+          .catchError((_) => 0);
     }
   }
 
-  incomingDataRequest(
+  void incomingDataRequest(
     Uint8List message,
     InternetAddress address,
     int port,
-  ) async {
-    var flags = message[24];
-    var regId = message[25];
+  ) {
+    if (message.length < 26) {
+      return;
+    }
+    final int flags = message[24];
+    final int regId = message[25];
 
-    if (flags == 0 && regId == 0) {
-      if (!clients.containsKey(address)) {
-        print(
-          "[udp] Client connected: " +
-              address.toString() +
-              " on port " +
-              port.toString(),
-        );
+    final bool shouldRegister =
+        flags == 0 || (flags == 1 && regId < 4) || flags == 2;
+    if (shouldRegister) {
+      final key = '${address.address}:$port';
+      final isNew = !_clients.containsKey(key);
+      _clients[key] = _DsuClient(address, port, DateTime.now());
+      if (isNew) {
+        debugPrint("[udp] Client connected: $key");
+        _notifyClientsIfChanged();
       }
-
-      clients[address] = port;
     }
   }
 
-  absToButton(value) {
+  void _pruneExpiredClients({DateTime? now}) {
+    final cutoff = (now ?? DateTime.now()).subtract(Duration(seconds: timeOut));
+    final before = _clients.length;
+    _clients.removeWhere((_, client) => client.lastSeen.isBefore(cutoff));
+    if (_clients.length != before) {
+      _notifyClientsIfChanged();
+    }
+  }
+
+  void _notifyClientsIfChanged() {
+    final next = _clients.keys.toList()..sort();
+    if (!listEquals(next, _lastReportedClients)) {
+      _lastReportedClients = List<String>.unmodifiable(next);
+      onClientsChanged?.call(_lastReportedClients);
+    }
+  }
+
+  int absToButton(num value) {
     if (value > 0.75 * 255) {
       return 255;
     }
     return 0;
   }
 
-  sendPorts(int index) {
-    if (slots[index] != null) {
-      Device device = slots[index]!;
-      Uint8List data = Uint8List.fromList([
+  Uint8List sendPorts(int index) {
+    if (index >= 0 && index < slots.length && slots[index] != null) {
+      final DsuDeviceState device = slots[index]!;
+      final Uint8List data = Uint8List.fromList([
         index, // pad id
         0x02, // state (connected)
         device.model, // model (generic)
@@ -107,10 +151,9 @@ class DSUServer {
         0x00, // ? (Needs to be a zero byte according to specs)
       ]);
 
-      var message = new Message().make(Message.TYPE_PORTS, data);
-      return message;
+      return Message().make(Message.TYPE_PORTS, data);
     } else {
-      Uint8List data = Uint8List.fromList([
+      final Uint8List data = Uint8List.fromList([
         index, // pad id
         0x00, // state (disconnected)
         0x00, // model (not-applicable)
@@ -120,144 +163,150 @@ class DSUServer {
         0x00, // ? (Needs to be a zero byte according to specs)
       ]);
 
-      return new Message().make(Message.TYPE_PORTS, data);
+      return Message().make(Message.TYPE_PORTS, data);
     }
   }
 
-  report(Device device) {
-    synchronized(() async {
-      if (device.disconnected) {
-        return;
-      }
+  /// Builds an exact 100-byte Cemuhook DSU 0x100002 data packet.
+  Uint8List buildDataPacket(
+    DsuDeviceState device,
+    int slotIndex, {
+    required int packetCounter,
+  }) {
+    final deviceState = device.getReport();
 
-      var i = slots.indexOf(device);
-      if (i == -1) {
-        return;
-      }
+    int buttons1 = 0x00;
+    buttons1 |= (deviceState["button_share"]! / 255).round();
+    buttons1 |= (deviceState["button_l3"]! / 255).round() << 1;
+    buttons1 |= (deviceState["button_r3"]! / 255).round() << 2;
+    buttons1 |= (deviceState["button_options"]! / 255).round() << 3;
+    buttons1 |= (deviceState["dpad_up"]! / 255).round() << 4;
+    buttons1 |= (deviceState["dpad_right"]! / 255).round() << 5;
+    buttons1 |= (deviceState["dpad_down"]! / 255).round() << 6;
+    buttons1 |= (deviceState["dpad_left"]! / 255).round() << 7;
 
-      var deviceState = device.getReport();
+    int buttons2 = 0x00;
+    buttons2 |= (deviceState["button_l2"]! / 255).round();
+    buttons2 |= (deviceState["button_r2"]! / 255).round() << 1;
+    buttons2 |= (deviceState["button_l1"]! / 255).round() << 2;
+    buttons2 |= (deviceState["button_r1"]! / 255).round() << 3;
+    buttons2 |= (deviceState["button_square"]! / 255).round() << 4;
+    buttons2 |= (deviceState["button_cross"]! / 255).round() << 5;
+    buttons2 |= (deviceState["button_circle"]! / 255).round() << 6;
+    buttons2 |= (deviceState["button_triangle"]! / 255).round() << 7;
 
-      var buttons1 = 0x00;
-      buttons1 |= (deviceState["button_share"] / 255).round();
-      buttons1 |= (deviceState["button_l3"] / 255).round() << 1;
-      buttons1 |= (deviceState["button_r3"] / 255).round() << 2;
-      buttons1 |= (deviceState["button_options"] / 255).round() << 3;
-      buttons1 |= (deviceState["dpad_up"] / 255).round() << 4;
-      buttons1 |= (deviceState["dpad_right"] / 255).round() << 5;
-      buttons1 |= (deviceState["dpad_down"] / 255).round() << 6;
-      buttons1 |= (deviceState["dpad_left"] / 255).round() << 7;
+    final int motionTime = device.motionTimestampUs;
 
-      var buttons2 = 0x00;
-      buttons2 |= (deviceState["button_l2"] / 255).round();
-      buttons2 |= (deviceState["button_r2"] / 255).round() << 1;
-      buttons2 |= (deviceState["button_l1"] / 255).round() << 2;
-      buttons2 |= (deviceState["button_r1"] / 255).round() << 3;
-      buttons2 |= (deviceState["button_square"] / 255).round() << 4;
-      buttons2 |= (deviceState["button_cross"] / 255).round() << 5;
-      buttons2 |= (deviceState["button_circle"] / 255).round() << 6;
-      buttons2 |= (deviceState["button_triangle"] / 255).round() << 7;
+    final bdFloats = ByteData(24);
+    bdFloats.setFloat32(0, device.accX, Endian.little);
+    bdFloats.setFloat32(4, device.accY, Endian.little);
+    bdFloats.setFloat32(8, device.accZ, Endian.little);
+    bdFloats.setFloat32(12, device.motionX, Endian.little);
+    bdFloats.setFloat32(16, device.motionY, Endian.little);
+    bdFloats.setFloat32(20, device.motionZ, Endian.little);
 
-      var time = new DateTime.now().microsecondsSinceEpoch;
+    final Uint8List data = Uint8List.fromList([
+      slotIndex,
+      0x02,
+      device.model,
+      0x02,
+      device.mac[0], device.mac[1], device.mac[2], // Mac part 1
+      device.mac[3], device.mac[4], device.mac[5], // Mac part 2
+      deviceState["battery"]!, // Battery always full for now
+      0x01, // Is active (true)
+      packetCounter & 0xFF,
+      (packetCounter >> 8) & 0xFF,
+      (packetCounter >> 16) & 0xFF,
+      (packetCounter >> 24) & 0xFF,
 
-      var bdAccY = new ByteData(4);
-      bdAccY.setFloat32(0, device.accY);
-      var bdAccZ = new ByteData(4);
-      bdAccZ.setFloat32(0, device.accZ);
-      var bdAccX = new ByteData(4);
-      bdAccX.setFloat32(0, device.accX);
+      buttons1,
+      buttons2,
+      deviceState["button_ps"]! > 0 ? 1 : 0, // PS
+      deviceState["touch_button"]! > 0 ? 1 : 0, // recenter
 
-      var bdMotionY = new ByteData(4);
-      bdMotionY.setFloat32(0, device.motionY);
-      var bdMotionZ = new ByteData(4);
-      bdMotionZ.setFloat32(0, device.motionZ);
-      var bdMotionX = new ByteData(4);
-      bdMotionX.setFloat32(0, device.motionX);
+      deviceState["left_analog_x"]!, // position left x
+      deviceState["left_analog_y"]!, // position left y
+      deviceState["right_analog_x"]!, // position right x
+      deviceState["right_analog_y"]!, // position right y
 
-      Uint8List data = Uint8List.fromList([
-        i,
-        0x02,
-        device.model,
-        0x02,
-        device.mac[0], device.mac[1], device.mac[2], // Mac part 1
-        device.mac[3], device.mac[4], device.mac[5], // Mac part 2
-        deviceState["battery"], // Battery always full for now
-        0x01, // Is active (true)
-        counter & 0xFF,
-        (counter >> 8) & 0xFF,
-        (counter >> 16) & 0xFF,
-        (counter >> 24) & 0xFF,
+      absToButton(deviceState["dpad_left"]! * 127 + 128), // dpad left
+      absToButton(deviceState["dpad_down"]! * 127 + 128), // dpad down
+      absToButton(deviceState["dpad_right"]! * 127 + 128), // dpad right
+      absToButton(deviceState["dpad_up"]! * 127 + 128), // dpad up
 
-        buttons1,
-        buttons2,
-        (deviceState["button_ps"] * 127 + 128), // PS
-        deviceState["touch_button"] > 0 ? 1 : 0, // recenter //0x00, // Touch (unused)
+      absToButton(deviceState["button_square"]! * 127 + 128), // square
+      absToButton(deviceState["button_cross"]! * 127 + 128), // cross
+      absToButton(deviceState["button_circle"]! * 127 + 128), // circle
+      absToButton(deviceState["button_triangle"]! * 127 + 128), // triangle
 
-        (deviceState["left_analog_x"]), // position left x
-        (deviceState["left_analog_y"]), // position left y
-        (deviceState["right_analog_x"]), // position right x
-        (deviceState["right_analog_y"]), // position right y
+      absToButton(deviceState["button_r1"]! * 127 + 128), // r1
+      absToButton(deviceState["button_l1"]! * 127 + 128), // l1
 
-        absToButton(deviceState["dpad_left"] * 127 + 128), // dpad left
-        absToButton(deviceState["dpad_down"] * 127 + 128), // dpad down
-        absToButton(deviceState["dpad_right"] * 127 + 128), // dpad right
-        absToButton(deviceState["dpad_up"] * 127 + 128), // dpad up
+      absToButton(deviceState["button_r2"]! * 127 + 128), // r2
+      absToButton(deviceState["button_l2"]! * 127 + 128), // l2
 
-        absToButton(deviceState["button_square"] * 127 + 128), // square
-        absToButton(deviceState["button_cross"] * 127 + 128), // cross
-        absToButton(deviceState["button_circle"] * 127 + 128), // circle
-        absToButton(deviceState["button_triangle"] * 127 + 128), // triangle
+      0x00, // track pad first is active (false)
+      0x00, // track pad first id
 
-        absToButton(deviceState["button_r1"] * 127 + 128), // r1
-        absToButton(deviceState["button_l1"] * 127 + 128), // l1
+      0x00, 0x00, // track pad first x
+      0x00, 0x00, // track pad first y
 
-        absToButton(deviceState["button_r2"] * 127 + 128), // r2
-        absToButton(deviceState["button_l2"] * 127 + 128), // l2
+      0x00, // track pad second is active (false)
+      0x00, // track pad second id
 
-        0x00, // track pad first is active (false)
-        0x00, // track pad firs id
+      0x00, 0x00, // track pad second x
+      0x00, 0x00, // track pad second y
 
-        0x00, 0x00, // track pad first x
-        0x00, 0x00, // track pad first y
+      motionTime & 0xFF,
+      (motionTime >> 8) & 0xFF,
+      (motionTime >> 16) & 0xFF,
+      (motionTime >> 24) & 0xFF,
+      (motionTime >> 32) & 0xFF,
+      (motionTime >> 40) & 0xFF,
+      (motionTime >> 48) & 0xFF,
+      (motionTime >> 56) & 0xFF,
 
-        0x00, // track pad second is active (false)
-        0x00, // track pad second id
+      ...bdFloats.buffer.asUint8List(),
+    ]);
 
-        0x00, 0x00, // track pad second x
-        0x00, 0x00, // track pad second y
-
-        time & 0xFF,
-        (time >> 8) & 0xFF,
-        (time >> 16) & 0xFF,
-        (time >> 24) & 0xFF,
-        (time >> 32) & 0xFF,
-        (time >> 40) & 0xFF,
-        (time >> 48) & 0xFF,
-        (time >> 56) & 0xFF,
-
-        bdAccX.getUint8(3), bdAccX.getUint8(2), bdAccX.getUint8(1),
-        bdAccX.getUint8(0),
-        bdAccY.getUint8(3), bdAccY.getUint8(2), bdAccY.getUint8(1),
-        bdAccY.getUint8(0),
-        bdAccZ.getUint8(3), bdAccZ.getUint8(2), bdAccZ.getUint8(1),
-        bdAccZ.getUint8(0),
-        bdMotionX.getUint8(3), bdMotionX.getUint8(2), bdMotionX.getUint8(1),
-        bdMotionX.getUint8(0),
-        bdMotionY.getUint8(3), bdMotionY.getUint8(2), bdMotionY.getUint8(1),
-        bdMotionY.getUint8(0),
-        bdMotionZ.getUint8(3), bdMotionZ.getUint8(2), bdMotionZ.getUint8(1),
-        bdMotionZ.getUint8(0),
-      ]);
-
-      counter += 1;
-
-      this.reportToClients(new Message().make(Message.TYPE_DATA, data));
-    });
+    return Message().make(Message.TYPE_DATA, data);
   }
 
-  reportClean(Device device) {
-    var index = slots.indexOf(device);
+  void report(DsuDeviceState device) {
+    if (!_socketReady || device.disconnected) {
+      return;
+    }
 
-    Uint8List data = Uint8List.fromList([
+    _pruneExpiredClients();
+    if (_clients.isEmpty) {
+      return;
+    }
+
+    final int i = slots.indexOf(device);
+    if (i == -1) {
+      return;
+    }
+
+    final Uint8List packet = buildDataPacket(
+      device,
+      i,
+      packetCounter: counter,
+    );
+    counter += 1;
+
+    reportToClients(packet);
+  }
+
+  void reportClean(DsuDeviceState device) {
+    if (!_socketReady) {
+      return;
+    }
+    final int index = slots.indexOf(device);
+    if (index == -1) {
+      return;
+    }
+
+    final Uint8List data = Uint8List.fromList([
       index,
       0x00, // state disconnected
       0x02, // model (generic)
@@ -267,67 +316,94 @@ class DSUServer {
       0x00, // Zero byte from spec
     ]);
 
-    this.reportToClients(new Message().make(Message.TYPE_DATA, data));
+    reportToClients(Message().make(Message.TYPE_DATA, data));
   }
 
-  reportToClients(Uint8List message) {
-    clients.forEach((address, port) {
+  void reportToClients(Uint8List message) {
+    if (!_socketReady) {
+      return;
+    }
+    for (final client in _clients.values) {
       socket
-          .send(message, Endpoint.unicast(address, port: Port(port)))
-          .then((value) {});
-    });
+          .send(message, Endpoint.unicast(client.address, port: Port(client.port)))
+          .catchError((_) => 0);
+    }
   }
 
-  printSlots() {
-    slots.forEach((device) {
+  void printSlots() {
+    for (final device in slots) {
       if (device != null) {
-        print("Slot: " + device.deviceName);
+        debugPrint("Slot: ${device.deviceName}");
       }
-    });
+    }
   }
 
-  start() async {
-    print("Start listening for incoming datagrams on " +
-        socket.local.address.toString() +
-        " port " +
-        socket.local.port!.value.toString());
+  Future<void> start() async {
+    debugPrint(
+      "Start listening for incoming datagrams on "
+      "${socket.local.address} port ${socket.local.port!.value}",
+    );
 
     socket.asStream().listen((datagram) {
-      this.incoming(datagram!);
+      if (datagram != null) {
+        incoming(datagram);
+      }
     });
 
-    await this.reportLoop(Duration(milliseconds: 1));
+    await reportLoop(const Duration(milliseconds: 5));
   }
 
-  reportLoop(Duration interval) async {
-    print("Report loop started");
+  Future<void> reportLoop(Duration interval) async {
+    debugPrint("Report loop started (${interval.inMilliseconds}ms)");
     while (true) {
-      slots.forEach((device) {
-        if (device != null) {
-          this.report(device);
+      _pruneExpiredClients();
+      if (_clients.isNotEmpty) {
+        for (final device in slots) {
+          if (device != null) {
+            report(device);
+          }
         }
-      });
+      }
       await Future.delayed(interval);
     }
   }
 
   void changeSlot(ChangeSlotEvent changeSlotEvent) {
-    final swapDevice = this.slots[changeSlotEvent.oldSlot];
-    this.slots[changeSlotEvent.newSlot] = swapDevice;
-    this.slots[changeSlotEvent.oldSlot] = null;
+    if (changeSlotEvent.oldSlot < 0 ||
+        changeSlotEvent.oldSlot >= slots.length ||
+        changeSlotEvent.newSlot < 0 ||
+        changeSlotEvent.newSlot >= slots.length) {
+      return;
+    }
+    if (changeSlotEvent.oldSlot == changeSlotEvent.newSlot) {
+      return;
+    }
+    final swapDevice = slots[changeSlotEvent.oldSlot];
+    if (swapDevice == null) {
+      return;
+    }
+    swapDevice.slot = changeSlotEvent.newSlot;
+    slots[changeSlotEvent.newSlot] = swapDevice;
+    slots[changeSlotEvent.oldSlot] = null;
     debugPrint("Slot changed: $changeSlotEvent");
   }
 
-  void registerDevice(Device device) {
-    final currentIndex = this.slots.indexOf(device);
+  void registerDevice(DsuDeviceState device) {
+    final currentIndex = slots.indexOf(device);
     if (currentIndex > -1) {
-      this.slots[currentIndex] = null;
+      slots[currentIndex] = null;
     }
-    this.slots[device.slot] = device;
+    if (device.slot < 0 || device.slot >= slots.length) {
+      return;
+    }
+    slots[device.slot] = device;
     debugPrint("Registered device: Slot[${device.slot}] ${device.deviceName}");
   }
 
-  factory DSUServer.make({int portNum = 26760}) {
-    return DSUServer(portNum: portNum);
+  factory DSUServer.make({
+    int portNum = 26760,
+    void Function(List<String> clients)? onClientsChanged,
+  }) {
+    return DSUServer(portNum: portNum, onClientsChanged: onClientsChanged);
   }
 }

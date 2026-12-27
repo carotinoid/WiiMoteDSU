@@ -1,14 +1,20 @@
 import 'dart:async';
 import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:dchs_motion_sensors/dchs_motion_sensors.dart';
+import 'package:wiimote_dsu/devices/accel_telemetry.dart';
+import 'package:wiimote_dsu/devices/sensor_mapper.dart';
 import 'package:wiimote_dsu/models/acc_settings.dart';
 import 'package:wiimote_dsu/models/device_settings.dart';
 import 'package:wiimote_dsu/models/gyro_settings.dart';
+import 'package:wiimote_dsu/models/input_debug_state.dart';
+import 'package:wiimote_dsu/server/dsu_device_state.dart';
 import 'package:wiimote_dsu/server/events/acc_event.dart';
 import 'package:wiimote_dsu/server/events/change_slot_event.dart';
 import 'package:wiimote_dsu/server/events/gyro_event.dart';
+import 'package:wiimote_dsu/server/events/register_device_event.dart';
 
 class Device {
   static const name = "WiiMoteDSU";
@@ -20,16 +26,20 @@ class Device {
   var mac = [0xFA, 0xCE, 0xB0, 0x0C, 0x00, 0x11];
   var model = 0x01;
 
-  static const double PI = 3.1415926535897932;
-  static const double METER_PER_SECOND_SQUARED_TO_G = 9.8066;
-
   GyroscopeEvent? previousGyroEvent;
   late GyroSettings gyroSettings;
   late AccSettings accSettings;
   late DeviceSettings deviceSettings;
 
+  final AccelTelemetry telemetry = AccelTelemetry();
+  final InputDebugState? inputDebugState;
+
   StreamSubscription<AccelerometerEvent>? accSubscription;
   StreamSubscription<GyroscopeEvent>? gyroSubscription;
+  Timer? _virtualShakeTimer;
+  bool _started = false;
+  int _appliedSamplingRateHz = 200;
+  int _lastSentTimestampUs = 0;
 
   // Gyroscope specific
   bool adjustToDeviceOrientation = false;
@@ -54,95 +64,41 @@ class Device {
   double accY = 0;
   double accZ = 0;
 
+  double _lastRealAccX = 0.0;
+  double _lastRealAccY = -1.0;
+  double _lastRealAccZ = 0.0;
+
   DeviceOrientation orientation = DeviceOrientation.portraitUp;
   int slot = 0;
 
-  var keyMap = {
-    "D_UP": "dpad_up",
-    "D_RIGHT": "dpad_right",
-    "D_DOWN": "dpad_down",
-    "D_LEFT": "dpad_left",
-    "A": "button_cross",
-    "B": "button_square",
-    "1": "button_triangle",
-    "2": "button_circle",
-    "MINUS": "button_share",
-    "PLUS": "button_options",
-    "HOME": "button_ps",
-    "LEFT_ANALOG_X": "left_analog_x",
-    "LEFT_ANALOG_Y": "left_analog_y",
-    "RIGHT_ANALOG_X": "right_analog_x",
-    "RIGHT_ANALOG_Y": "right_analog_y",
-    "L": "button_l1",
-    "ZL": "button_l2",
-    "R": "button_r1",
-    "ZR": "button_r2",
-    "y": "button_square",
-    "x": "button_triangle",
-    "a": "button_cross",
-    "b": "button_circle",
-    "recenter": "touch_button"
-  };
-
-  var state = {
-    "left_analog_x": 0x00,
-    "left_analog_y": 0x00,
-    "right_analog_x": 0x00,
-    "right_analog_y": 0x00,
-    "dpad_up": 0x00,
-    "dpad_down": 0x00,
-    "dpad_left": 0x00,
-    "dpad_right": 0x00,
-    "button_cross": 0x00,
-    "button_circle": 0x00,
-    "button_square": 0x00,
-    "button_triangle": 0x00,
-    "button_l1": 0x00,
-    "button_l2": 0x00,
-    "button_l3": 0x00,
-    "button_r1": 0x00,
-    "button_r2": 0x00,
-    "button_r3": 0x00,
-    "button_share": 0x00,
-    "button_options": 0x00,
-    "button_ps": 0x00,
-    "motion_y": 0x00,
-    "motion_x": 0x00,
-    "motion_z": 0x00,
-    "orientation_roll": 0x00,
-    "orientation_yaw": 0x00,
-    "orientation_pitch": 0x00,
-    "timestamp": 0x00,
-    "battery": 0x05,
-    "touch_button": 0x00
-  };
-
-  void setState(String btnType, int state) {
-    this.state[this.keyMap[btnType]!] = state;
-  }
-
-  void setStates(Map<String, int> btnTypeStates) {
-    this.state.addAll(
-      btnTypeStates.map((key, value) => MapEntry(this.keyMap[key]!, value)),
-    );
-  }
+  Map<String, String> get keyMap => DsuDeviceState.keyMap;
 
   Device(
     this.gyroSettings,
     this.accSettings,
     this.deviceSettings,
-    this.serverSendPort,
-  ) {
-    this.gyroSettings.addListener(onGyroSettingsChanged);
-    this.accSettings.addListener(onAccSettingsChanged);
-    this.deviceSettings.addListener(onDeviceSettingsChanged);
+    this.serverSendPort, {
+    this.inputDebugState,
+  }) {
+    gyroSettings.addListener(onGyroSettingsChanged);
+    accSettings.addListener(onAccSettingsChanged);
+    deviceSettings.addListener(onDeviceSettingsChanged);
     try {
-      this.initGyroSettings();
-      this.initAccSettings();
-      this.initDeviceSettings();
+      initGyroSettings();
+      initAccSettings();
+      initDeviceSettings();
     } catch (error) {
-      print("error");
+      print("error initializing device settings: $error");
     }
+  }
+
+  RegisterDeviceEvent toRegisterEvent() {
+    return RegisterDeviceEvent(
+      slot: slot,
+      deviceName: deviceName,
+      mac: List<int>.from(mac),
+      model: model,
+    );
   }
 
   void initGyroSettings() {
@@ -160,6 +116,10 @@ class Device {
     invertAccY = accSettings.invertAccY;
     invertAccZ = accSettings.invertAccZ;
     accSensitivity = accSettings.sensitivity;
+
+    if (_started && _appliedSamplingRateHz != accSettings.samplingRateHz) {
+      _applySamplingRate();
+    }
   }
 
   void initDeviceSettings() {
@@ -167,7 +127,9 @@ class Device {
     final prevSlot = slot;
     slot = deviceSettings.slot;
 
-    serverSendPort.send(ChangeSlotEvent(prevSlot, slot));
+    if (prevSlot != slot) {
+      serverSendPort.send(ChangeSlotEvent(prevSlot, slot));
+    }
   }
 
   void onGyroSettingsChanged() {
@@ -182,51 +144,78 @@ class Device {
     initDeviceSettings();
   }
 
+  void _applySamplingRate() {
+    _appliedSamplingRateHz = accSettings.samplingRateHz;
+    final intervalUs = 1000000 ~/ _appliedSamplingRateHz;
+    // IMPORTANT: Do NOT await these setters; dchs_motion_sensors native handlers
+    // omit result.success(...), so awaiting would hang indefinitely.
+    motionSensors.accelerometerUpdateInterval = intervalUs;
+    motionSensors.gyroscopeUpdateInterval = intervalUs;
+  }
+
+  int _nextTimestampUs() {
+    final nowUs = DateTime.now().microsecondsSinceEpoch;
+    final next = math.max(_lastSentTimestampUs + 1, nowUs);
+    _lastSentTimestampUs = next;
+    return next;
+  }
+
   void start() {
-    motionSensors.accelerometerUpdateInterval = 10000;
-    motionSensors.gyroscopeUpdateInterval = 10000;
+    _started = true;
+    _applySamplingRate();
+
+    accSubscription?.cancel();
     accSubscription =
         motionSensors.accelerometer.listen((AccelerometerEvent event) {
-      // Values are in m/s^2, but we need in g's (1 g approx 9.8 m/s^2)
       if (!accEnabled) {
         return;
       }
 
-      if (orientation == DeviceOrientation.portraitUp ||
-          orientation == DeviceOrientation.portraitDown) {
-        accX = meterSquaredToGs(event.x);
-        accY = meterSquaredToGs(event.z);
-        accZ = meterSquaredToGs(event.y);
-      } else {
-        accX = meterSquaredToGs(event.y);
-        accY = meterSquaredToGs(event.z);
-        accZ = meterSquaredToGs(event.x);
+      final mapped = SensorMapper.mapAccelerometer(
+        event.x,
+        event.y,
+        event.z,
+        orientation,
+        invertX: invertAccX,
+        invertY: invertAccY,
+        invertZ: invertAccZ,
+        sensitivity: accSensitivity,
+      );
+
+      _lastRealAccX = mapped.x;
+      _lastRealAccY = mapped.y;
+      _lastRealAccZ = mapped.z;
+
+      if (_virtualShakeTimer != null) {
+        return;
       }
 
-      accX *= (invertAccX ? -1 : 1) * accSensitivity;
-      accY *= (invertAccY ? -1 : 1) * accSensitivity;
-      accZ *= (invertAccZ ? -1 : 1) * accSensitivity;
+      accX = mapped.x;
+      accY = mapped.y;
+      accZ = mapped.z;
 
-      serverSendPort.send(AccEvent(slot, accX, accY, accZ));
+      final ts = _nextTimestampUs();
+      serverSendPort.send(AccEvent(slot, accX, accY, accZ, timestampUs: ts));
+      telemetry.recordSample(accX, accY, accZ);
+      inputDebugState?.recordAccelSample(accX, accY, accZ, virtualShake: false);
     });
 
+    gyroSubscription?.cancel();
     gyroSubscription = motionSensors.gyroscope.listen((GyroscopeEvent event) {
-      // Values are in rad/s, but we need deg/s (2pi rad/s = 360 deg/s)
-      // When in portrait: x = pitch, y = yaw, z = roll
-      if (orientation == DeviceOrientation.portraitUp ||
-          orientation == DeviceOrientation.portraitDown) {
-        motionX = radToDeg(event.x);
-        motionY = radToDeg(event.z);
-        motionZ = radToDeg(event.y);
-      } else {
-        motionX = radToDeg(event.y);
-        motionY = radToDeg(event.z);
-        motionZ = radToDeg(event.x);
-      }
+      final mapped = SensorMapper.mapGyroscope(
+        event.x,
+        event.y,
+        event.z,
+        orientation,
+        invertX: invertGyroX,
+        invertY: invertGyroY,
+        invertZ: invertGyroZ,
+        sensitivity: sensitivity,
+      );
 
-      motionX *= (invertGyroX ? -1 : 1) * sensitivity;
-      motionY *= (invertGyroY ? -1 : 1) * sensitivity;
-      motionZ *= (invertGyroZ ? -1 : 1) * sensitivity;
+      motionX = mapped.x;
+      motionY = mapped.y;
+      motionZ = mapped.z;
 
       previousGyroEvent = event;
 
@@ -234,31 +223,81 @@ class Device {
     });
   }
 
-  void setAcc(AccEvent accEvent) {
-    accX = accEvent.x;
-    accY = accEvent.y;
-    accZ = accEvent.z;
+  /// Pure waveform generator for virtual shake injection.
+  static ({double x, double y, double z}) computeVirtualShakeOffset({
+    required int elapsedMs,
+    required int durationMs,
+    required double peakG,
+  }) {
+    if (elapsedMs < 0 || elapsedMs >= durationMs) {
+      return (x: 0.0, y: 0.0, z: 0.0);
+    }
+    if (elapsedMs < 50) {
+      return (x: peakG, y: peakG * 0.75, z: peakG);
+    }
+    if (elapsedMs < 100) {
+      return (x: -peakG, y: -peakG * 0.75, z: -peakG);
+    }
+    return (x: peakG * 0.8, y: peakG * 0.6, z: peakG * 0.8);
   }
 
-  void setGyro(GyroEvent gyroEvent) {
-    motionX = gyroEvent.x;
-    motionY = gyroEvent.y;
-    motionZ = gyroEvent.z;
+  void triggerVirtualShake({
+    double? peakG,
+    Duration duration = const Duration(milliseconds: 150),
+  }) {
+    _virtualShakeTimer?.cancel();
+    final double peak = peakG ?? accSettings.virtualShakeGainG;
+    final int durationMs = duration.inMilliseconds;
+    final stopwatch = Stopwatch()..start();
+
+    void emitAt(int elapsedMs) {
+      final offset = computeVirtualShakeOffset(
+        elapsedMs: elapsedMs,
+        durationMs: durationMs,
+        peakG: peak,
+      );
+      final double sx = _lastRealAccX + offset.x;
+      final double sy = _lastRealAccY + offset.y;
+      final double sz = _lastRealAccZ + offset.z;
+
+      accX = sx;
+      accY = sy;
+      accZ = sz;
+
+      final ts = _nextTimestampUs();
+      final bool active = elapsedMs < durationMs;
+      serverSendPort.send(AccEvent(slot, sx, sy, sz, timestampUs: ts));
+      telemetry.recordSample(sx, sy, sz, virtualShake: active);
+      inputDebugState?.recordAccelSample(sx, sy, sz, virtualShake: active);
+    }
+
+    emitAt(0);
+    _virtualShakeTimer = Timer.periodic(
+      const Duration(milliseconds: 10),
+      (timer) {
+        final elapsed = stopwatch.elapsedMilliseconds;
+        if (elapsed >= durationMs) {
+          timer.cancel();
+          _virtualShakeTimer = null;
+          stopwatch.stop();
+          emitAt(durationMs);
+          return;
+        }
+        emitAt(elapsed);
+      },
+    );
   }
 
-  double meterSquaredToGs(double meterSquared) {
-    return meterSquared * METER_PER_SECOND_SQUARED_TO_G / 100;
-  }
-
-  double radToDeg(double radians) {
-    return radians * 180 / PI;
-  }
-
-  int orientationAdjusted() {
-    throw UnimplementedError('TODO');
-  }
-
-  getReport() {
-    return state;
+  void dispose() {
+    _virtualShakeTimer?.cancel();
+    _virtualShakeTimer = null;
+    accSubscription?.cancel();
+    accSubscription = null;
+    gyroSubscription?.cancel();
+    gyroSubscription = null;
+    gyroSettings.removeListener(onGyroSettingsChanged);
+    accSettings.removeListener(onAccSettingsChanged);
+    deviceSettings.removeListener(onDeviceSettingsChanged);
+    telemetry.dispose();
   }
 }

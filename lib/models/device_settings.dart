@@ -1,15 +1,17 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wiimote_dsu/ui/layouts/custom_canvas_layout.dart';
 import 'package:wiimote_dsu/ui/layouts/only_dpad_layout.dart';
 import 'package:wiimote_dsu/ui/layouts/wii_classic_layout.dart';
 import 'package:wiimote_dsu/ui/layouts/wii_mote_layout.dart';
 
 class DeviceSettings extends ChangeNotifier {
   static const List<String> available = [
+    CustomCanvasLayout.name,
     WiiMoteLayout.name,
     OnlyDpadLayout.name,
-    WiiClassicLayout.name
+    WiiClassicLayout.name,
   ];
 
   SharedPreferences preferences;
@@ -17,16 +19,20 @@ class DeviceSettings extends ChangeNotifier {
   DeviceOrientation orientation;
   int slot;
 
-  DeviceSettings(this.preferences, this.deviceName, this.orientation,
-      {this.slot = 0});
+  DeviceSettings(
+    this.preferences,
+    this.deviceName,
+    this.orientation, {
+    this.slot = 0,
+  });
 
   void setDeviceByName(String deviceName) {
     if (DeviceSettings.available.contains(deviceName)) {
       this.deviceName = deviceName;
     } else {
-      this.deviceName = WiiMoteLayout.name;
+      this.deviceName = CustomCanvasLayout.name;
     }
-    this.preferences.setString("current_device", this.deviceName);
+    preferences.setString("current_device", this.deviceName);
     notifyListeners();
   }
 
@@ -34,21 +40,25 @@ class DeviceSettings extends ChangeNotifier {
     if (DeviceOrientation.values.contains(orientation)) {
       this.orientation = orientation;
     } else {
-      this.orientation = DeviceOrientation.portraitUp;
+      this.orientation = DeviceOrientation.landscapeLeft;
     }
-    this.preferences.setString(
-        "device_orientation", this.orientation.toString().split(".")[1]);
+    preferences.setString(
+      "device_orientation",
+      this.orientation.toString().split(".")[1],
+    );
     notifyListeners();
   }
 
   void setSlot(int slot) {
     this.slot = slot;
-    this.preferences.setInt("device_slot", slot);
+    preferences.setInt("device_slot", slot);
     notifyListeners();
   }
 
-  Widget getButtonLayout() {
-    switch (this.deviceName) {
+  Widget getButtonLayout({VoidCallback? onOpenSettings}) {
+    switch (deviceName) {
+      case CustomCanvasLayout.name:
+        return CustomCanvasLayout(onOpenSettings: onOpenSettings);
       case WiiMoteLayout.name:
         return WiiMoteLayout();
       case OnlyDpadLayout.name:
@@ -56,12 +66,18 @@ class DeviceSettings extends ChangeNotifier {
       case WiiClassicLayout.name:
         return WiiClassicLayout();
       default:
-        return WiiMoteLayout();
+        return CustomCanvasLayout(onOpenSettings: onOpenSettings);
     }
   }
 
-  List<DeviceOrientation> getPreferredOrientations() {
-    switch (this.deviceName) {
+  List<DeviceOrientation> getPreferredOrientations({
+    DeviceOrientation? customCanvasOrientation,
+  }) {
+    switch (deviceName) {
+      case CustomCanvasLayout.name:
+        return [
+          customCanvasOrientation ?? CustomCanvasLayout.preferredOrientation,
+        ];
       case WiiMoteLayout.name:
         return [WiiMoteLayout.preferredOrientation];
       case OnlyDpadLayout.name:
@@ -69,32 +85,44 @@ class DeviceSettings extends ChangeNotifier {
       case WiiClassicLayout.name:
         return [WiiClassicLayout.preferredOrientation];
       default:
-        return [WiiMoteLayout.preferredOrientation];
+        return [
+          customCanvasOrientation ?? CustomCanvasLayout.preferredOrientation,
+        ];
     }
   }
 
   void clear() {
-    this.setDeviceByName(WiiMoteLayout.name);
-    this.setDeviceOrientation(DeviceOrientation.portraitUp);
+    setDeviceByName(CustomCanvasLayout.name);
+    setDeviceOrientation(DeviceOrientation.landscapeLeft);
   }
 
   factory DeviceSettings.getSettings(SharedPreferences preferences) {
-    String currentDevice =
-        preferences.getString("current_device") ?? WiiMoteLayout.name;
+    final String currentDevice =
+        preferences.getString("current_device") ?? CustomCanvasLayout.name;
 
-    DeviceOrientation deviceOrientation = DeviceOrientation.values.firstWhere(
-        (o) =>
-            o.toString() ==
-            "DeviceOrientation." +
-                (preferences.getString("device_orientation") ?? "portraitUp"));
+    final String storedOrientation =
+        preferences.getString("device_orientation") ?? "landscapeLeft";
+    final DeviceOrientation deviceOrientation = DeviceOrientation.values
+        .firstWhere(
+      (o) => o.toString() == "DeviceOrientation.$storedOrientation",
+      orElse: () => DeviceOrientation.landscapeLeft,
+    );
 
-    int slot = preferences.getInt("device_slot") ?? 0;
+    final int slot = preferences.getInt("device_slot") ?? 0;
 
     if (DeviceSettings.available.contains(currentDevice)) {
-      return DeviceSettings(preferences, currentDevice, deviceOrientation,
-          slot: slot);
+      return DeviceSettings(
+        preferences,
+        currentDevice,
+        deviceOrientation,
+        slot: slot,
+      );
     }
-    return DeviceSettings(preferences, WiiMoteLayout.name, deviceOrientation,
-        slot: slot);
+    return DeviceSettings(
+      preferences,
+      CustomCanvasLayout.name,
+      deviceOrientation,
+      slot: slot,
+    );
   }
 }

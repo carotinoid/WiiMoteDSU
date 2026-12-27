@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:wiimote_dsu/models/device_settings.dart';
+import 'package:wiimote_dsu/models/input_debug_state.dart';
 import 'package:wiimote_dsu/server/events/multi_button_event.dart';
 import 'package:wiimote_dsu/ui/buttons/multi_dpad.dart';
 
@@ -34,14 +35,18 @@ class Dpad extends StatelessWidget {
           onUpdate: (Set<Direction> directionsPressed) {
             final mappedDirections =
                 directionsPressed.map((direction) => DSUButtons[direction]);
-            context.read<SendPort>().send(MultiButtonEvent(settings.slot,
-                    offState.map((dArrow, state) {
-                  if (mappedDirections.contains(dArrow)) {
-                    return MapEntry(dArrow, 0xFF);
-                  } else {
-                    return MapEntry(dArrow, 0x00);
-                  }
-                })));
+            final mappedState = offState.map((dArrow, state) {
+              if (mappedDirections.contains(dArrow)) {
+                return MapEntry(dArrow, 0xFF);
+              } else {
+                return MapEntry(dArrow, 0x00);
+              }
+            });
+            Provider.of<InputDebugState?>(context, listen: false)
+                ?.updateKeys(mappedState);
+            context
+                .read<SendPort>()
+                .send(MultiButtonEvent(settings.slot, mappedState));
           });
     });
   }
